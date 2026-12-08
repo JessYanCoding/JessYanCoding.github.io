@@ -1,5 +1,5 @@
 /*
- * jessyan.me 3D 首页原型 —— 油画小行星 · 滚动叙事
+ * jessyan.me 3D 首页 —— 油画小行星 · 滚动叙事
  *
  * 结构：
  *   1. 滚动进度      纯 DOM，WebGL 不可用时也照常工作（页面退化为普通长页）
@@ -8,6 +8,7 @@
  *   4. 纸飞机        叙事模式下追着轨道目标飞；探索模式下由玩家驾驶
  *   5. 每帧          滚动 → 星球朝向与镜头；探索模式混合；HUD
  *
+ * 内容（项目、文章、个人简介）不写在这里：由 index.html 里的 #world-data 提供，那是 Jekyll 按站点配置生成的 JSON。
  * 依赖：three.js r149（全局 THREE）。无构建步骤，无外部请求。
  */
 (function () {
@@ -33,8 +34,17 @@
   const sections = Array.prototype.slice.call(document.querySelectorAll('[data-ch]'));
   const dots = Array.prototype.slice.call(document.querySelectorAll('.dots button'));
   const progressBar = document.querySelector('.bar i');
+  const topBar = document.querySelector('.top');
   const viewport = { w: 1, h: 1, narrow: false };
+  const FRAME_GAP = 14;           // 3D 主体与文字块之间留的空隙（像素）
+  const heroText = document.querySelector('.hero .wrap');
+  // 窄屏上首屏文字随滚动淡出的区间（章节进度）。文字和星球之间只隔着 FRAME_GAP 那么一点空隙，
+  // 所以一离开首屏就得开始淡；滚过大约七分之一屏、文字刚碰到星球下沿时已经基本淡完
+  const HERO_FADE_START = 0, HERO_FADE_END = 0.15;
+  let heroFadeKey = '';
+  let sceneAvailable = true;      // 3D 画面是否可用；初始化失败后置为 false，页面按普通长页工作
   let stops = [];
+  let frames = [];                // 每个章节里留给 3D 主体的那块空地（顶栏以下、文字以上），窄屏取景用，见 chapterPose
   let forcedProgress = null;      // 仅调试截图用：跳过真实滚动，直接指定章节进度
   let lastRatio = '';
   let textFx = null;              // 文字的动态（字标的残影与变粗、逐字扰动、展签转向），见下方 1b
@@ -49,6 +59,15 @@
     stops = sections.map((el) => {
       const rect = el.getBoundingClientRect(), top = rect.top + scrollTop;
       return { start: top, end: Math.max(top, top + rect.height - viewport.h) };
+    });
+    // 章节停稳时（章节顶贴着视口顶），文字块的上沿离视口顶有多远 —— 它上面那块空地留给 3D 主体。
+    // 用 offsetTop 而不是 getBoundingClientRect：只看排版位置，不受入场动画和展签倾斜的影响
+    const inset = topBar ? topBar.offsetHeight : 0;
+    frames = sections.map((el) => {
+      const block = el.querySelector('.panel, .wrap');
+      // 找不到文字块，或章节当前没有参与排版（调试截图时其余章节是隐藏的）：当作整屏都是空地
+      const blockTop = block && block.offsetParent ? block.offsetTop - el.offsetTop : viewport.h;
+      return { top: inset, bottom: Math.max(inset, blockTop - FRAME_GAP) };
     });
     if (textFx) textFx.measure();
   }
@@ -71,11 +90,48 @@
     dots.forEach((el, i) => el.classList.toggle('on', i === active));
     const ratio = (progress / Math.max(1, sections.length - 1)).toFixed(4);
     if (ratio !== lastRatio) { lastRatio = ratio; progressBar.style.transform = `scaleX(${ratio})`; }
+    updateHeroFade(progress);
+  }
+
+  /**
+   * 窄屏首屏文字的淡出。
+   * 手机上文字紧贴在星球下面，又没有底板；一滚动，整段文字就会从星球上扫过去，和笔触叠在一起很乱
+   * （展签有不透明的底板，盖在画面上没问题，所以只处理首屏）。做法是让文字跟着滚动淡出，滚回来再淡入。
+   * 淡完以后加 visibility:hidden —— 否则会留下一排看不见却点得到的链接。
+   * 桌面端文字和星球左右分开；没有 3D 画面时文字背后是白纸 —— 这两种情况都保持原样。
+   * @param {number} progress 章节进度（0 = 首屏停稳，1 = 第一个项目停稳）
+   */
+  function updateHeroFade(progress) {
+    if (!heroText) return;
+    const fading = viewport.narrow && sceneAvailable;
+    const visible = fading ? 1 - smooth(clamp((progress - HERO_FADE_START) / (HERO_FADE_END - HERO_FADE_START), 0, 1)) : 1;
+    const key = visible.toFixed(2);
+    if (key === heroFadeKey) return;      // 绝大多数帧里数值没变，不碰样式
+    heroFadeKey = key;
+    heroText.style.opacity = key === '1.00' ? '' : key;
+    heroText.style.visibility = key === '0.00' ? 'hidden' : '';
   }
 
   dots.forEach((el, i) => el.addEventListener('click', () => {
     if (sections[i]) sections[i].scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
   }));
+
+  // 驼峰写法的长名字（AndroidAutoSize）在窄卡片里一行放不下时，只允许从单词交界处断开：
+  // 在每个"小写后面跟着大写"的位置插一个 <wbr>。没有脚本时由样式里的 overflow-wrap 兜底
+  Array.prototype.slice.call(document.querySelectorAll('.panel h2:not(.zh)')).forEach((heading) => {
+    const text = heading.textContent, pieces = [];
+    let begin = 0;
+    for (let i = 1; i < text.length; i++) {
+      if (/[a-z]/.test(text[i - 1]) && /[A-Z]/.test(text[i])) { pieces.push(text.slice(begin, i)); begin = i; }
+    }
+    if (!pieces.length) return;
+    pieces.push(text.slice(begin));
+    heading.textContent = '';
+    pieces.forEach((piece, index) => {
+      if (index) heading.appendChild(document.createElement('wbr'));
+      heading.appendChild(document.createTextNode(piece));
+    });
+  });
   measure();
 
   /* ==================================================================
@@ -149,7 +205,7 @@
    *  副标题和卡片标题逐字被掀起、倾斜。每个字都是一个独立的弹簧，场离开后弹回原位。
    *  纯 DOM 实现，不依赖 WebGL：没有 WebGL 的设备上，文字的这一套照样工作。
    * ================================================================== */
-  const TEXT_FIELD_RATIO = 0.17;      // 文字扰动范围的半径占视口高度的比例
+  const TEXT_FIELD_RATIO = 0.15;      // 文字扰动范围的半径占视口高度的比例
   const GLYPH_STIFFNESS = 120;        // 弹簧刚度
   const GLYPH_DAMPING = 13;           // 弹簧阻尼：略欠阻尼，回位时带一点过冲
   const GLYPH_DRAG = 0.028;           // 光标速度拖动字块的程度（秒）：像笔刷带着颜料走
@@ -471,11 +527,48 @@
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { textFx.measure(true); measure(); });
 
   /* ==================================================================
+   *  内容数据：由页面里的 #world-data 提供（Jekyll 按站点配置和文章生成）
+   * ================================================================== */
+  // 地标的"座位"：造型、在星球上的位置和镜头机位，按叙事顺序绕星球一圈。
+  // 前四个给开源项目，按配置里的顺序入座；后两个固定是文章馆和关于。
+  //   pol / az：座位在星球上的极角与方位角（度）
+  //   shot：到站时的机位。dist / az / el 是镜头相对地标的距离、方位角、仰角（az 只写大小，朝哪边偏由展签在左还是在右决定）；
+  //         focus 是注视点离地的高度；yaw 是把地标转到正上方之后再绕竖轴转多少，用来挑一个好看的朝向
+  const PROJECT_SEATS = [
+    { kind: 'slabs', pol: 42, az: 20, shot: { dist: 27, az: 28, el: 13, focus: 4.3, yaw: 0.5 } },
+    { kind: 'frames', pol: 78, az: 75, shot: { dist: 27, az: 26, el: 9, focus: 4.4, yaw: -0.2 } },
+    { kind: 'signs', pol: 118, az: 130, shot: { dist: 26, az: 18, el: 14, focus: 4.6, yaw: -0.6 } },
+    { kind: 'cubes', pol: 140, az: -150, shot: { dist: 25, az: 28, el: 17, focus: 4.0, yaw: 0.9 } }
+  ];
+  const POSTS_SEAT = { kind: 'library', pol: 95, az: -95, shot: { dist: 27, az: 24, el: 18, focus: 4.4, yaw: -0.3 } };
+  const ABOUT_SEAT = { kind: 'lighthouse', pol: 50, az: -60, shot: { dist: 30, az: 22, el: 7, focus: 5.6, yaw: 0.4 } };
+
+  /**
+   * 读取页面里的内容数据，并整理成后面直接能用的形状。
+   * 项目最多取座位数那么多个；文章只保留"标题和地址都有"的条目。
+   * @returns {{projects: Array<{name: string, desc: string, url: string}>, posts: Array<Array<string>>, firstYear: string, owner: {name: string, bio: string}}}
+   * @throws {Error} 数据块不存在或不是合法 JSON —— 调用方据此退化为普通长页
+   */
+  function readWorldData() {
+    const holder = byId('world-data');
+    if (!holder) throw new Error('World data block (#world-data) not found');
+    const data = JSON.parse(holder.textContent) || {};
+    const owner = data.owner || {};
+    return {
+      projects: (Array.isArray(data.projects) ? data.projects : []).filter((project) => project && project.name && project.url).slice(0, PROJECT_SEATS.length),
+      posts: (Array.isArray(data.posts) ? data.posts : []).filter((post) => Array.isArray(post) && post[0] && post[1]),
+      firstYear: String(data.firstYear || ''),
+      owner: { name: String(owner.name || ''), bio: String(owner.bio || '') }
+    };
+  }
+
+  /* ==================================================================
    *  渲染器（失败则退化为普通长页）
    * ================================================================== */
   const canvas = byId('gl');
-  let renderer = null;
+  let renderer = null, worldData = null;
   try {
+    worldData = readWorldData();
     if (!window.THREE) throw new Error('three.js not loaded');
     // 自己创建上下文并关掉画布的 alpha 通道：笔触边缘用 alpha-to-coverage 抗锯齿时会写入小于 1 的 alpha，
     // three 默认创建的上下文带 alpha，那些像素会透出页面底色，在笔触边缘形成一圈亮线
@@ -484,8 +577,9 @@
     if (!context) throw new Error('WebGL context unavailable');
     renderer = new THREE.WebGLRenderer({ canvas: canvas, context: context });
   } catch (error) {
-    console.error('WebGL init failed, falling back to plain page', error);
+    console.error('3D world init failed, falling back to plain page', error);
     document.body.classList.add('nogl');
+    sceneAvailable = false;
     window.addEventListener('resize', measure);
     let plainLast = performance.now(), plainTime = 0;
     (function plainLoop(now) {
@@ -499,47 +593,30 @@
     return;
   }
 
-  /* ---------------- 内容数据：全部来自站点真实配置 ---------------- */
-  // pol/az：地标在星球上的极角与方位角（度），按叙事顺序绕星球一圈
-  const LANDMARKS = [
-    { id: 'mvparms', kind: 'slabs', pol: 42, az: 20, label: 'MVPArms', tag: '开源项目', name: 'MVPArms', desc: '整合大量主流开源项目的 Android MVP 快速集成框架', cta: '在 GitHub 打开', url: 'https://github.com/JessYanCoding/MVPArms' },
-    { id: 'autosize', kind: 'frames', pol: 78, az: 75, label: 'AndroidAutoSize', tag: '开源项目', name: 'AndroidAutoSize', desc: '低侵入性的 Android 屏幕适配方案', cta: '在 GitHub 打开', url: 'https://github.com/JessYanCoding/AndroidAutoSize' },
-    { id: 'urlmanager', kind: 'signs', pol: 118, az: 130, label: 'RetrofitUrlManager', tag: '开源项目', name: 'RetrofitUrlManager', desc: '运行时动态改变 Retrofit 的 BaseUrl', cta: '在 GitHub 打开', url: 'https://github.com/JessYanCoding/RetrofitUrlManager' },
-    { id: 'component', kind: 'cubes', pol: 140, az: -150, label: 'ArmsComponent', tag: '开源项目', name: 'ArmsComponent', desc: 'MVPArms 官方快速组件化方案', cta: '在 GitHub 打开', url: 'https://github.com/JessYanCoding/ArmsComponent' },
-    { id: 'posts', kind: 'library', pol: 95, az: -95, label: '文章馆', tag: '文章', name: '文章馆', desc: '20 篇文章，从 2015 年写起。架构、屏幕适配、Retrofit、组件化。', cta: '查看全部文章', url: 'https://jessyan.me/posts/' },
-    { id: 'about', kind: 'lighthouse', pol: 50, az: -60, label: '关于', tag: '关于', name: 'JessYan', desc: '不给自己划技术栈的边界 —— 需要什么就学什么。写过一些开源框架，也长期维护它们。', cta: '关于我', url: 'https://jessyan.me/about/' }
-  ];
-
-  // 由新到旧
-  const POSTS = [
-    ['为什么进步太慢，因为你没有一个好习惯', 'habit'],
-    ['效率提升百分之四十，AS模板也太好用了吧', 'templates'],
-    ['今日头条屏幕适配方案终极版正式发布!', 'autosize-publish'],
-    ['骚年你的屏幕适配方式该升级了!-smallestWidth 限定符适配方案', 'smallestwidth-introduce'],
-    ['骚年你的屏幕适配方式该升级了!-今日头条适配方案', 'autosize-introduce'],
-    ['解决Retrofit多BaseUrl及运行时动态改变BaseUrl(二)', 'retrofiturlmanager-intro'],
-    ['MVPArms官方首发一键生成组件化,体验纯傻瓜式组件化开发', 'ArmsComponent-Template'],
-    ['MVPArms官方快速组件化方案开源,来自5K star的信赖', 'ArmsComponent'],
-    ['改造 Android 官方架构组件 ViewModel', 'modify-viewmodel'],
-    ['解决Retrofit多BaseUrl及运行时动态改变BaseUrl?', 'BaseUrl-Solution'],
-    ['一行代码实现Okhttp,Retrofit,Glide下载上传进度监听', 'okhttp-progress'],
-    ['我一行代码都不写实现Toolbar!你却还在封装BaseActivity?', 'implements-toolbar'],
-    ['传统MVP用在项目中是真的方便还是累赘?', 'mvp-consider'],
-    ['Word 2016', 'Word-2016'],
-    ['你不知道的Retrofit缓存库RxCache', 'RxCache-Intro'],
-    ['在项目中怎么灵活使用Dagger?', 'dagger-usage'],
-    ['项目里使用MVP和Dagger的有福了!!!绝对提升效率', 'mvp-generator-solution'],
-    ['我们为什么要把Dagger2,MVP以及Rxjava引入项目中?', 'why-use-mvp-dagger'],
-    ['MVPArms MVP快速集成框架', 'andorid-MVPArms-intro'],
-    ['Android布局性能优化', 'andorid-lauout-optimize']
-  ];
+  /* ---------------- 地标与纸页的内容：座位表 + 页面数据 ---------------- */
+  const POSTS = worldData.posts;      // [标题, 地址]，由新到旧
+  const LANDMARKS = worldData.projects.map((project, index) => Object.assign({
+    id: `project-${index}`, label: project.name, tag: '开源项目', name: project.name, desc: project.desc || '',
+    cta: project.url.indexOf('github.com') !== -1 ? '在 GitHub 打开' : '打开项目', url: project.url
+  }, PROJECT_SEATS[index])).concat([
+    Object.assign({
+      id: 'posts', label: '文章馆', tag: '文章', name: '文章馆',
+      desc: worldData.firstYear ? `${POSTS.length} 篇文章，从 ${worldData.firstYear} 年写起。` : `${POSTS.length} 篇文章。`,
+      cta: '查看全部文章', url: '/posts/'
+    }, POSTS_SEAT),
+    Object.assign({
+      id: 'about', label: '关于', tag: '关于', name: worldData.owner.name || '关于', desc: worldData.owner.bio,
+      cta: '关于我', url: '/about/'
+    }, ABOUT_SEAT)
+  ]);
 
   /* ---------------- 常量 ---------------- */
   const PAPER = 0xF2F2EE, INK = 0x101012, BLUE = 0x0028C8, RED = 0xF03A0A, WHITE = 0xFBFBF8;
   const PLANET_RADIUS = 30;
   // 光标扰动笔触的范围（世界尺寸）= 光标落点到镜头的距离 × RIPPLE_REACH，并夹在上下限之间：
-  // 近景里是一小圈，远景里大一些，但不会大到半个星球一起动
-  const RIPPLE_REACH = 0.105, RIPPLE_MIN = 5, RIPPLE_MAX = 13;
+  // 近景里是一小圈，远景里大一些，但不会大到半个星球一起动。
+  // 三个数是最初那一版（0.085 / 4 / 11）各放大 8%：试过更大的范围，观感上太满
+  const RIPPLE_REACH = 0.0918, RIPPLE_MIN = 4.32, RIPPLE_MAX = 11.88;
   const SEA_LEVEL = -0.25;            // 噪声低于该值即为海
   const PLATEAU_HEIGHT = 0.45;        // 地标脚下台地的高度
   const LANDMARK_SCALE = 1.35;
@@ -598,7 +675,7 @@
   renderer.shadowMap.type = lowQuality ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(42, 1, 1, 1700);
+  const camera = new THREE.PerspectiveCamera(42, 1, 1, 1700);       // 视角每帧会按宽窄屏重设，见 frame
 
   // 灯光固定在镜头坐标系里：转的是星球，所以受光和影子方向始终一致
   scene.add(new THREE.HemisphereLight(0xffffff, 0xc4c7d2, 0.5));
@@ -1295,7 +1372,7 @@
   });
   const landmarkById = (id) => LANDMARKS.find((lm) => lm.id === id);
 
-  /* ---------------- 纸页：20 篇文章均匀撒在星球上，探索模式里飞过即拾取 ---------------- */
+  /* ---------------- 纸页：每篇文章一张，均匀撒在星球上，探索模式里飞过即拾取 ---------------- */
   const pageGeometry = new THREE.BoxGeometry(0.95, 1.25, 0.07);
   const pages = POSTS.map((post, i) => {
     const y = 1 - (2 * (i + 0.5)) / POSTS.length, r = Math.sqrt(1 - y * y), phi = i * 2.399963 + 0.8;
@@ -1309,7 +1386,7 @@
     const holder = new THREE.Group(), sheet = mesh(pageGeometry, redMat, 0, 0, 0);
     holder.add(sheet);
     placeOnPlanet(holder, dir, EXPLORE_ALTITUDE);
-    return { title: post[0], url: `https://jessyan.me/${post[1]}/`, dir: dir, holder: holder, sheet: sheet, taken: false, pop: 0, phase: rand() * 6.28 };
+    return { title: post[0], url: post[1], dir: dir, holder: holder, sheet: sheet, taken: false, pop: 0, phase: rand() * 6.28 };
   });
 
   /* ==================================================================
@@ -1369,18 +1446,14 @@
   /* ==================================================================
    *  章节：每一章 = 星球朝向 + 镜头机位 + 纸飞机的盘旋参数
    * ================================================================== */
-  // dist/az/el：镜头相对地标的距离、方位角、仰角；focus：注视点离地高度；side：画面主体偏向哪一侧（1 右 / -1 左）
-  const CHAPTERS = [
-    { id: 'hero', far: true },
-    { id: 'mvparms', side: 1, dist: 27, az: 28, el: 13, focus: 4.3, yaw: 0.5 },
-    { id: 'autosize', side: -1, dist: 27, az: -26, el: 9, focus: 4.4, yaw: -0.2 },
-    { id: 'urlmanager', side: 1, dist: 26, az: 18, el: 14, focus: 4.6, yaw: -0.6 },
-    { id: 'component', side: -1, dist: 25, az: -28, el: 17, focus: 4.0, yaw: 0.9 },
-    { id: 'posts', side: 1, dist: 27, az: 24, el: 18, focus: 4.4, yaw: -0.3 },
-    { id: 'about', side: -1, dist: 30, az: -22, el: 7, focus: 5.6, yaw: 0.4 },
-    { id: 'outro', far: true }
-  ];
-  CHAPTERS.forEach((chapter) => { chapter.lm = landmarkById(chapter.id) || null; });
+  // 每一章对应页面里的一个 [data-ch] 章节，顺序以页面为准。data-ch 对得上地标的是近景：
+  // 机位取那个座位的 shot，主体偏向展签的另一侧（side：1 右 / -1 左）；对不上的（开场、尾声）是远景
+  const CHAPTERS = sections.map((section, index) => {
+    const id = section.getAttribute('data-ch'), lm = landmarkById(id) || null;
+    if (!lm) return { id: id, index: index, far: true, lm: null };
+    const side = section.classList.contains('ch--r') ? -1 : 1;
+    return Object.assign({ id: id, index: index, far: false, lm: lm, side: side }, lm.shot, { az: lm.shot.az * side });
+  });
 
   const yawQuat = new THREE.Quaternion();
   let spin = 0;     // 远景章节里星球的自转角
@@ -1391,21 +1464,60 @@
     return out.setFromAxisAngle(UP, spin + (chapter.id === 'outro' ? 2.3 : 0));
   }
 
+  const WIDE_FOV = 42, NARROW_FOV = 46;                // 镜头的纵向视角（度）：窄屏略广一点
+  const NARROW_TAN = Math.tan((NARROW_FOV / 2) * DEG);
+  /* 窄屏取景。文字块贴着"可见区域"的底部排，画布却是按最大视口高度铺的：手机浏览器的工具栏一出来，
+     可见区域矮一截，文字块跟着上移。主体如果按画布高度的固定比例摆，就会被文字压住。
+     所以窄屏不用固定比例，而是每次按那块空地（measure 里量出的 frames）的实际位置和高度来算机位 */
+  const NARROW_MIN_ROOM = 120;                         // 空地再矮也按这个高度取景：文字几乎占满一屏时，主体宁可被压住一部分，也不缩成一个点
+  const NARROW_FAR_DIRECTION = new V3(0, 0.5, 5.7).normalize();   // 远景的机位方向：略微俯视
+  const FAR_CLEAR_RADIUS = PLANET_RADIUS * 1.13;       // 远景里要完整露出来的范围：星球连同地表上的树和大半截地标
+  const FAR_WIDTH_FILL = 1.02;                         // 上面那个范围的直径最多占屏宽的比例（略大于 1：星球本体刚好不碰屏幕边）
+  const LANDMARK_HEADROOM = 2.2, LANDMARK_FOOTROOM = 0.4;   // 近景里地标头顶、脚下各多留的余量（世界尺寸）：头顶要容下绕飞的纸飞机
+  const room = { top: 0, height: 0 };
+
+  /**
+   * 该章节在窄屏下留给主体的空地：上沿离画布顶的距离、高度（CSS 像素）。结果写进 out，避免每帧分配。
+   * 画布和可见区域的上沿是对齐的，所以章节里量到的位置可以直接当画布上的位置用。
+   */
+  function narrowRoom(chapter, out) {
+    const frame = frames[chapter.index];
+    out.top = frame ? frame.top : 0;
+    out.height = Math.max(NARROW_MIN_ROOM, frame ? frame.bottom - frame.top : bufferH * 0.5);
+    return out;
+  }
+
   // 该章节的机位。ox/oy 是把整个画面平移的比例（给文字卡片让位），用 setViewOffset 实现，不改变透视
   function chapterPose(chapter, out) {
     const narrow = viewport.narrow;
     if (chapter.far) {
       const hero = chapter.id === 'hero';
       out.look.set(0, 0, 0);
-      if (narrow) { out.pos.set(0, PLANET_RADIUS * 0.5, PLANET_RADIUS * (hero ? 5.7 : 6.1)); out.ox = 0; out.oy = hero ? 0.18 : 0.2; }
-      else { out.pos.set(0, PLANET_RADIUS * 0.55, PLANET_RADIUS * (hero ? 3.9 : 4.9)); out.ox = hero ? 0.2 : 0; out.oy = hero ? 0 : 0.17; }
+      if (narrow) {
+        narrowRoom(chapter, room);
+        // 星球在画面上的半径：不超过空地的高，也不超过屏宽。由半径反推镜头要退多远
+        const radius = Math.min(room.height, viewport.w * FAR_WIDTH_FILL) / 2;
+        const spread = (2 * radius * NARROW_TAN) / bufferH;          // 这个半径对应的视线张角的正切
+        out.pos.copy(NARROW_FAR_DIRECTION).multiplyScalar(FAR_CLEAR_RADIUS * Math.sqrt(1 + 1 / (spread * spread)));
+        out.ox = 0; out.oy = 0.5 - (room.top + room.height / 2) / bufferH;   // 球心放在空地正中
+      } else { out.pos.set(0, PLANET_RADIUS * 0.55, PLANET_RADIUS * (hero ? 3.9 : 4.9)); out.ox = hero ? 0.2 : 0; out.oy = hero ? 0 : 0.17; }
       return out;
     }
-    const dist = chapter.dist * (narrow ? 1.5 : 1), az = chapter.az * DEG * (narrow ? 0.6 : 1), el = chapter.el * DEG;
+    const az = chapter.az * DEG * (narrow ? 0.6 : 1), el = chapter.el * DEG;
+    let dist = chapter.dist * (narrow ? 1.5 : 1);
+    out.ox = narrow ? 0 : chapter.side * 0.19;
+    out.oy = 0.02;
+    if (narrow) {
+      narrowRoom(chapter, room);
+      // 地标从脚到顶（连同余量）要占的世界高度。空地放得下就用调好的距离，放不下把镜头往后拉
+      const below = chapter.focus + LANDMARK_FOOTROOM, span = below + chapter.focus + LANDMARK_HEADROOM;
+      const pixelsAtUnitDistance = bufferH / (2 * NARROW_TAN);       // 距离为 1 时，一个世界单位在画面上是多少像素
+      dist = Math.max(dist, (span * pixelsAtUnitDistance) / room.height);
+      // 地标的脚踩在空地的下沿，紧挨着展签
+      out.oy = 0.5 - (room.top + room.height - (below * pixelsAtUnitDistance) / dist) / bufferH;
+    }
     out.look.set(0, PLANET_RADIUS + PLATEAU_HEIGHT + chapter.focus, 0);
     out.pos.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(dist).add(out.look);
-    out.ox = narrow ? 0 : chapter.side * 0.19;
-    out.oy = narrow ? 0.19 : 0.02;
     return out;
   }
 
@@ -1619,7 +1731,7 @@
       page.taken = true; collected++;
       if (!reducedMotion) burst(page.dir);
       byId('countN').textContent = pad2(collected);
-      showToast(collected === POSTS.length ? '20 篇全部拾取 · 最后一篇' : `拾取文章 ${pad2(collected)}/20`, page.title, page.url);
+      showToast(collected === POSTS.length ? `${POSTS.length} 篇全部拾取 · 最后一篇` : `拾取文章 ${pad2(collected)}/${pad2(POSTS.length)}`, page.title, page.url);
     });
   }
 
@@ -1759,7 +1871,7 @@
     camOffset.applyAxisAngle(camRight, pointer.sy * 0.035 * parallax);
     camera.position.copy(pose.look).add(camOffset);
     camera.lookAt(pose.look);
-    camera.fov += ((viewport.narrow ? 46 : 42) + (boosting ? 8 : 0) - camera.fov) * Math.min(1, dt * 3);
+    camera.fov += ((viewport.narrow ? NARROW_FOV : WIDE_FOV) + (boosting ? 8 : 0) - camera.fov) * Math.min(1, dt * 3);
     camera.setViewOffset(bufferW, bufferH, -pose.ox * bufferW, pose.oy * bufferH, bufferW, bufferH);
     camera.updateMatrixWorld();
     dabUniforms.uSunView.value.copy(sunDirection).transformDirection(camera.matrixWorldInverse);
