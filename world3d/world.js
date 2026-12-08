@@ -37,7 +37,7 @@
   let stops = [];
   let forcedProgress = null;      // 仅调试截图用：跳过真实滚动，直接指定章节进度
   let lastRatio = '';
-  let textFx = null;              // 文字的立体感与扰动，见下方 1b
+  let textFx = null;              // 文字的动态（字标的残影与变粗、逐字扰动、展签转向），见下方 1b
 
   // 每个章节在滚动轴上的"停留区间"：章节顶到达视口顶 ~ 章节底到达视口底
   function measure() {
@@ -79,9 +79,8 @@
   measure();
 
   /* ==================================================================
-   *  光标：3D 笔触的扰动和文字的扰动共用同一个"场"
+   *  光标：3D 笔触的扰动和文字的扰动共用同一份强度，范围各算各的
    * ================================================================== */
-  const POINTER_FIELD_RATIO = 0.3;    // 扰动范围的半径占视口高度的比例。3D 与文字用同一个值，屏幕上看是同一个圈
   const POINTER_REST = 0.42;          // 光标停住不动时保留的强度：悬停处始终有一圈缓慢起伏的扰动
   const POINTER_GAIN = 1.15;          // 光标移动带来的额外强度
   const POINTER_MAX = 1.55;           // 强度上限
@@ -144,19 +143,32 @@
   }
 
   /* ==================================================================
-   *  1b. 文字的立体感
-   *  字标是挤出厚度的立体字，标题是带侧边的字块。每个字都是一个独立的弹簧：
-   *  光标的扰动场经过时被掀起、推开、打旋，离开后弹回原位。
+   *  1b. 文字
+   *  字标是一组可变字体的字母：平时是细的；扰动场经过时变粗变宽、被掀离纸面，
+   *  身后留下几层只有描边的残影，一直排到它原来待的位置 —— 像一张多次曝光的照片。
+   *  副标题和卡片标题逐字被掀起、倾斜。每个字都是一个独立的弹簧，场离开后弹回原位。
    *  纯 DOM 实现，不依赖 WebGL：没有 WebGL 的设备上，文字的这一套照样工作。
    * ================================================================== */
+  const TEXT_FIELD_RATIO = 0.17;      // 文字扰动范围的半径占视口高度的比例
   const GLYPH_STIFFNESS = 120;        // 弹簧刚度
   const GLYPH_DAMPING = 13;           // 弹簧阻尼：略欠阻尼，回位时带一点过冲
   const GLYPH_DRAG = 0.028;           // 光标速度拖动字块的程度（秒）：像笔刷带着颜料走
   const GLYPH_PERSPECTIVE = 700;      // 平面字块各自的透视距离（像素）
-  const EXTRUDE_EM = 0.13;            // 字标挤出的厚度，相对字号
-  const EXTRUDE_LAYERS = coarsePointer ? 7 : 11;  // 用几层切片堆出厚度
+  const GLYPH_AXES = 7;               // 每个字块的自由度：平移 x y z、旋转 x y z、变粗的程度
+  const SWELL = 6;                    // "变粗的程度"（0 ~ 1）在自由度数组里的下标
+  const ECHO_LAYERS = coarsePointer ? 3 : 5;      // 字标身后残影的层数
+  const ECHO_REST = [-0.012, 0.01, -0.028];       // 静止时相邻两层残影的错位（x y z，相对字号）：朝左下，和场景里的光照方向一致
+  const ECHO_ALPHA = 0.46;            // 最靠前一层残影的不透明度
+  const ECHO_FALLOFF = 0.66;          // 每往后一层，不透明度乘上这个系数
+  const SWELL_WEIGHT = 700;           // 被扰动到最强时的字重
+  // 变粗会让字母的占位变宽：实测字重到 700 时，把字宽轴收窄约 9% 刚好抵消。
+  // 这样被扰动的字母只是「吃墨变重」，整行不会被撑开，邻字和旁边的竖排文字都不会被挤到
+  const SWELL_NARROW = 0.09;
+  const WAVE_PERIOD = 7.5;            // 每隔这么久有一道"变粗"的波从字标上走过（秒）：没人碰的时候字标也是活的
+  const WAVE_STEP = 0.045;            // 相邻两个字母之间，波晚到多少个周期
+  const WAVE_PEAK = 0.5;              // 波峰处变粗的程度
   const ENTRY_FAILSAFE_MS = 3500;     // 帧循环迟迟没跑起来（脚本后半段出错、标签页在后台）时，字标直接显示
-  const ENTRY_STAGGER = 0.07;         // 字标入场时相邻两个字的间隔（秒）
+  const ENTRY_STAGGER = 0.07;         // 字标入场时相邻两个字母的间隔（秒）
   const PUNCTUATION = /[，。、；：！？）》」』”’,.!?;:]/;
   const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;   // 中日韩文字与全角符号：逐字成块，字与字之间允许换行
 
@@ -168,28 +180,40 @@
     root.setAttribute('data-fx', 'on');             // 告诉头部脚本：文字已被接管，不必回退到旧的入场动画
 
     const groups = [], panels = [];
-    let entryClock = -1, lastPose = '';
+    const heroStage = wordmark.parentNode;          // 字标和副标题共用的那块"舞台"
+    let entryClock = -1, lastPose = '', lockedWidth = -1;
 
     /**
      * 一组字块：同一个元素里拆出来的字。
      * @param index   所在章节的序号，只有滚动到附近的章节才参与计算
      * @param gain    受扰动的幅度
-     * @param resting 光标停住时是否仍保留一圈缓慢起伏。大字保留；小字只在光标移动时响应，停下来就完全归位 —— 要读的字必须是稳的、清楚的
+     * @param kinetic 是否随扰动变粗（只有字标：它用的是可变字体，而且每行宽度是锁住的，变粗不会引起换行）
      */
-    function makeGroup(index, gain, resting) {
-      const group = { index: index, gain: gain, resting: resting, glyphs: [], awake: false };
+    function makeGroup(index, gain, kinetic) {
+      const group = { index: index, gain: gain, kinetic: kinetic, glyphs: [], awake: false };
       groups.push(group);
       return group;
     }
 
-    // p / v / t：六个自由度（平移 x y z，旋转 x y z）的当前值、速度、目标值
+    const zeros = () => { const list = []; for (let i = 0; i < GLYPH_AXES; i++) list.push(0); return list; };
+
+    // p / v / t：各自由度的当前值、速度、目标值
     function makeGlyph(el, group, solid) {
       const glyph = {
-        el: el, solid: solid, cx: 0, cy: 0, size: 16, seed: (group.glyphs.length * 0.618034 + groups.length * 0.271) % 1,
-        p: [0, 0, 0, 0, 0, 0], v: [0, 0, 0, 0, 0, 0], t: [0, 0, 0, 0, 0, 0], awake: false, delay: -1
+        el: el, solid: solid, cx: 0, cy: 0, size: 16, order: group.glyphs.length, seed: (group.glyphs.length * 0.618034 + groups.length * 0.271) % 1,
+        p: zeros(), v: zeros(), t: zeros(), awake: false, delay: -1, restWeight: 300, restWidth: 100, weight: 0
       };
       group.glyphs.push(glyph);
       return glyph;
+    }
+
+    // 让一个字块立刻回到静止：清掉所有内联样式，之后不再参与每帧计算
+    function settle(glyph) {
+      for (let i = 0; i < GLYPH_AXES; i++) { glyph.p[i] = 0; glyph.v[i] = 0; }
+      const style = glyph.el.style;
+      style.transform = '';
+      if (glyph.solid) { ['--ex', '--ey', '--ez', '--w', '--d'].forEach((name) => style.removeProperty(name)); glyph.weight = 0; }
+      glyph.awake = false;
     }
 
     /**
@@ -230,47 +254,43 @@
     }
 
     /**
-     * 字标：每个字母由"投影 + 若干层切片 + 正面"叠成，切片沿 Z 轴向后排开，
-     * 在透视下就是一块有厚度的立体字。切片越靠后越暗，侧壁才有明暗过渡。
+     * 字标：每个字母由"几层残影 + 正面"叠成。残影只有描边，越靠后越淡，
+     * 位置由样式变量 --ex / --ey / --ez（相邻两层的错位）乘上各自的层号 --k 得到，脚本只需要改那三个变量。
      */
     function buildWordmark(group) {
-      Array.prototype.slice.call(wordmark.querySelectorAll('span')).forEach((span, index) => {
-        const char = span.textContent;
-        const addCopy = (className, depthEm, color) => {
-          const copy = document.createElement('i');
-          copy.setAttribute('aria-hidden', 'true');
-          copy.textContent = char;
-          if (className) copy.className = className;
-          if (color) copy.style.color = color;
-          copy.style.transform = `translateZ(${(-depthEm).toFixed(4)}em)`;
-          span.appendChild(copy);
-        };
-        span.textContent = '';
-        span.classList.add('g');
-        addCopy('gs', EXTRUDE_EM + 0.3, '');
-        for (let layer = EXTRUDE_LAYERS; layer >= 1; layer--) {
-          const depth = layer / EXTRUDE_LAYERS;
-          addCopy('', depth * EXTRUDE_EM, `rgb(0, ${Math.round(lerp(40, 20, depth))}, ${Math.round(lerp(200, 112, depth))})`);
+      wordmark.style.setProperty('--ex', `${ECHO_REST[0]}em`);
+      wordmark.style.setProperty('--ey', `${ECHO_REST[1]}em`);
+      wordmark.style.setProperty('--ez', `${ECHO_REST[2]}em`);
+      Array.prototype.slice.call(wordmark.querySelectorAll('.c')).forEach((letter, index) => {
+        const char = letter.textContent;
+        letter.textContent = '';
+        letter.classList.add('g');
+        for (let layer = ECHO_LAYERS; layer >= 1; layer--) {
+          const echo = document.createElement('i');
+          echo.setAttribute('aria-hidden', 'true');
+          echo.textContent = char;
+          echo.style.setProperty('--k', String(layer));
+          echo.style.opacity = (ECHO_ALPHA * Math.pow(ECHO_FALLOFF, layer - 1)).toFixed(3);
+          letter.appendChild(echo);
         }
         const face = document.createElement('b');
         face.textContent = char;
-        span.appendChild(face);
-        makeGlyph(span, group, true).delay = 0.12 + index * ENTRY_STAGGER;
+        letter.appendChild(face);
+        makeGlyph(letter, group, true).delay = 0.12 + index * ENTRY_STAGGER;
       });
     }
 
-    const GAIN_WORDMARK = 1, GAIN_TAGLINE = 0.8, GAIN_TITLE = 0.7, GAIN_BODY = 0.45;   // 字越小，被扰动的幅度越收敛，保证读得清
-    const heroStage = wordmark.parentNode;      // 字标和副标题共用的那块"舞台"
-    buildWordmark(makeGroup(0, GAIN_WORDMARK, true));
-    // 参与扰动的是标题和说明文字；链接、按钮保持不动 —— 正要点它的时候不能让它跑掉
+    const GAIN_WORDMARK = 1, GAIN_TAGLINE = 0.8, GAIN_TITLE = 0.7;
+    const markGroup = makeGroup(0, GAIN_WORDMARK, true);
+    buildWordmark(markGroup);
+    // 参与扰动的只有标题这一级的大字。正文、链接、按钮保持不动：要读、要点的字必须是稳的
     const SPLIT_RULES = [
-      { selector: '.hero .line', gain: GAIN_TAGLINE, resting: true },
-      { selector: '.panel h2, .outro h2', gain: GAIN_TITLE, resting: true },
-      { selector: '.hero .kick, .panel .k, .hero .wrap > p, .panel .d, .outro .wrap > p', gain: GAIN_BODY, resting: false }
+      { selector: '.hero .line', gain: GAIN_TAGLINE },
+      { selector: '.panel h2, .outro h2', gain: GAIN_TITLE }
     ];
     sections.forEach((section, index) => {
       SPLIT_RULES.forEach((rule) => {
-        Array.prototype.slice.call(section.querySelectorAll(rule.selector)).forEach((el) => splitText(el, makeGroup(index, rule.gain, rule.resting)));
+        Array.prototype.slice.call(section.querySelectorAll(rule.selector)).forEach((el) => splitText(el, makeGroup(index, rule.gain, false)));
       });
       const panel = section.querySelector('.panel');
       // 展签朝向画面中央：左侧的向右转，右侧的向左转
@@ -280,16 +300,27 @@
     // 兜底：update 一直没被调用过，就不等入场动画了，字标直接显示
     setTimeout(() => {
       if (entryClock >= 0) return;
-      groups[0].glyphs.forEach((glyph) => {
-        glyph.delay = -1; glyph.awake = false;
-        for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; }
-        glyph.el.style.transform = '';
-        glyph.el.classList.add('on');
-      });
+      markGroup.glyphs.forEach((glyph) => { glyph.delay = -1; settle(glyph); glyph.el.classList.add('on'); });
     }, ENTRY_FAILSAFE_MS);
 
-    // 字块在文档里的中心位置。用 offset 链累加：它只反映排版位置，不受变换影响，量的时候不必先把字归位
-    function measureGlyphs() {
+    /**
+     * 量出每个字块在文档里的中心位置，并把字标的宽度锁住。
+     * @param force 字体刚换上来时传 true：字宽变了，字标的宽度要重新锁
+     */
+    function measureGlyphs(force) {
+      if (force || lockedWidth !== viewport.w) {
+        // 字标按"细"的状态定宽：字母变粗时只在自己那一行里往两边挤，不会把旁边的副标题推走
+        lockedWidth = viewport.w;
+        markGroup.glyphs.forEach(settle);
+        wordmark.style.width = '';
+        wordmark.style.width = `${wordmark.offsetWidth}px`;
+        markGroup.glyphs.forEach((glyph) => {
+          const row = getComputedStyle(glyph.el.parentNode);
+          glyph.restWeight = parseFloat(row.getPropertyValue('--w')) || 300;
+          glyph.restWidth = parseFloat(row.getPropertyValue('--d')) || 100;
+        });
+      }
+      // 用 offset 链累加：它只反映排版位置，不受变换影响，量的时候不必先把字归位
       groups.forEach((group) => {
         const size = group.glyphs.length ? parseFloat(getComputedStyle(group.glyphs[0].el).fontSize) || 16 : 16;
         group.glyphs.forEach((glyph) => {
@@ -301,65 +332,80 @@
     }
 
     function writeGlyph(glyph) {
-      const p = glyph.p;
-      // 字标的字母处在 h1 的三维空间里，共用 h1 的透视；其余字块各带各的透视
-      glyph.el.style.transform = `${glyph.solid ? '' : `perspective(${GLYPH_PERSPECTIVE}px) `}translate3d(${p[0].toFixed(2)}px, ${p[1].toFixed(2)}px, ${p[2].toFixed(2)}px) rotateX(${p[3].toFixed(2)}deg) rotateY(${p[4].toFixed(2)}deg) rotateZ(${p[5].toFixed(2)}deg)`;
+      const p = glyph.p, style = glyph.el.style;
+      // 字标的字母处在舞台的三维空间里，共用舞台的透视；其余字块各带各的透视
+      style.transform = `${glyph.solid ? '' : `perspective(${GLYPH_PERSPECTIVE}px) `}translate3d(${p[0].toFixed(2)}px, ${p[1].toFixed(2)}px, ${p[2].toFixed(2)}px) rotateX(${p[3].toFixed(2)}deg) rotateY(${p[4].toFixed(2)}deg) rotateZ(${p[5].toFixed(2)}deg)`;
+      if (!glyph.solid) return;
+      // 残影把字母的位移均分成几段：最后一层正好留在字母原来的位置上，中间几层排在路上
+      const size = glyph.size;
+      style.setProperty('--ex', `${(ECHO_REST[0] * size - p[0] / ECHO_LAYERS).toFixed(2)}px`);
+      style.setProperty('--ey', `${(ECHO_REST[1] * size - p[1] / ECHO_LAYERS).toFixed(2)}px`);
+      style.setProperty('--ez', `${(ECHO_REST[2] * size - p[2] / ECHO_LAYERS).toFixed(2)}px`);
+      // 字重每 4 个单位才改一次：改字重要重排这一行，没必要为看不出来的差别每帧都排
+      const swell = clamp(p[SWELL], 0, 1), weight = Math.round(lerp(glyph.restWeight, SWELL_WEIGHT, swell) / 4) * 4;
+      if (weight !== glyph.weight) {
+        glyph.weight = weight;
+        style.setProperty('--w', String(weight));
+        style.setProperty('--d', (glyph.restWidth * (1 - SWELL_NARROW * swell)).toFixed(1));
+      }
     }
 
     /**
      * 推进一个字块。扰动场的形状是一个鼓起的穹顶：
-     *   抬升  —— 越靠近光标抬得越高（朝向观众）
-     *   倾斜  —— 沿穹顶的坡面向外倒，中心和边缘是平的，半径中段最陡
-     *   推开  —— 沿径向向外，像被透镜放大
-     *   旋涡  —— 沿切向错开，并绕自身打旋
-     *   拖拽  —— 顺着光标的移动方向被带走一点
+     *   抬升 —— 越靠近光标抬得越高（朝向观众）
+     *   倾斜 —— 沿穹顶的坡面向外倒，中心和边缘是平的，半径中段最陡
+     *   推开 —— 沿径向向外，像被透镜放大
+     *   旋涡 —— 沿切向错开一点，并绕自身略微转动
+     *   拖拽 —— 顺着光标的移动方向被带走一点
+     *   变粗 —— 只有字标：越靠近光标字重越大
+     * @param wave 自动走过的那道波在这个字块上的强度（0 表示没有）
      * @return 该字块是否仍在运动
      */
-    function stepGlyph(glyph, strength, radius, px, py, time, dt) {
+    function stepGlyph(glyph, strength, radius, px, py, time, dt, wave) {
       const dx = glyph.cx - px, dy = glyph.cy - py, distance = Math.hypot(dx, dy);
       const reach = strength > 0.002 && distance < radius;
-      if (!reach && !glyph.awake) return false;
-      const t = glyph.t;
-      t[0] = t[1] = t[2] = t[3] = t[4] = t[5] = 0;
+      if (!reach && wave < 0.002 && !glyph.awake) return false;
+      const t = glyph.t, size = glyph.size;
+      for (let i = 0; i < GLYPH_AXES; i++) t[i] = 0;
       if (reach) {
         const ratio = distance / radius, field = smooth(1 - ratio) * strength;
         const ux = distance > 0.5 ? dx / distance : 0, uy = distance > 0.5 ? dy / distance : 0;
-        const wobble = Math.sin(time * 2.3 + glyph.seed * 6.2832), size = glyph.size;
-        const lift = 26 + size * 0.3, push = 8 + size * 0.07, whirl = 6 + size * 0.06;
-        const slope = Math.sin(ratio * Math.PI) * strength * (glyph.solid ? 24 : 32);
-        t[0] = ux * field * push - uy * field * field * whirl + pointer.vx * field * GLYPH_DRAG;
-        t[1] = uy * field * push + ux * field * field * whirl + pointer.vy * field * GLYPH_DRAG;
+        const wobble = Math.sin(time * 2.3 + glyph.seed * 6.2832);
+        // 字标主要靠变粗来回应光标，位移只是点缀：抬起、推开和拖拽都收着点，字才不会压到邻字
+        const lift = glyph.solid ? 14 + size * 0.2 : 26 + size * 0.3, push = glyph.solid ? 4 + size * 0.02 : 8 + size * 0.07, whirl = glyph.solid ? 3 : 4 + size * 0.04;
+        const slope = Math.sin(ratio * Math.PI) * strength * (glyph.solid ? 20 : 26), drag = field * GLYPH_DRAG * (glyph.solid ? 0.4 : 1);
+        t[0] = ux * field * push - uy * field * field * whirl + pointer.vx * drag;
+        t[1] = uy * field * push + ux * field * field * whirl + pointer.vy * drag;
         t[2] = field * lift * (1 + wobble * 0.18);
         t[3] = -uy * slope;
         t[4] = ux * slope;
-        t[5] = field * ((glyph.seed - 0.5) * 2 * (glyph.solid ? 12 : 22) + 8 + wobble * 3);
+        t[5] = field * ((glyph.seed - 0.5) * 2 * (glyph.solid ? 3 : 7) + 3 + wobble * 2);
+        if (glyph.solid) t[SWELL] = Math.min(1, field);
       }
+      if (wave > t[SWELL]) t[SWELL] = wave;
+      t[2] += wave * size * 0.12;
       let motion = 0;
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < GLYPH_AXES; i++) {
         glyph.v[i] += ((t[i] - glyph.p[i]) * GLYPH_STIFFNESS - glyph.v[i] * GLYPH_DAMPING) * dt;
         glyph.p[i] += glyph.v[i] * dt;
-        motion += Math.abs(glyph.p[i]) + Math.abs(glyph.v[i]) * 0.05;
+        // "变粗"的量纲是 0 ~ 1，放大后再和以像素、角度计的其它自由度一起判断是否停稳
+        motion += (Math.abs(glyph.p[i]) + Math.abs(glyph.v[i]) * 0.05) * (i === SWELL ? 40 : 1);
       }
-      if (!reach && motion < 0.06) {
-        // 已经回到原位：清掉内联变换，之后不再参与每帧计算
-        for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; }
-        glyph.el.style.transform = '';
-        glyph.awake = false;
-        return false;
-      }
+      if (!reach && wave < 0.002 && motion < 0.06) { settle(glyph); return false; }
       glyph.awake = true;
       writeGlyph(glyph);
       return true;
     }
 
-    // 字标入场：每个字母先躺在后方（几乎是侧面朝前的一条线），到点后放开，由弹簧立起来
-    function stepEntry(glyph, dt) {
+    // 字标入场：每个字母先躺在后方（几乎是侧面朝前的一条线），到点后放开，由弹簧立起来；立起来的同时从粗变细
+    function stepEntry(glyph) {
       if (glyph.delay < 0) return false;
       if (entryClock >= glyph.delay) {
         glyph.delay = -1;
         glyph.awake = true;
+        glyph.p[SWELL] = 1;
         glyph.el.classList.add('on');
-        if (debugShot) { for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; } }   // 截图自检：直接是终态
+        if (debugShot) { for (let i = 0; i < GLYPH_AXES; i++) { glyph.p[i] = 0; glyph.v[i] = 0; } }   // 截图自检：直接是终态
         return false;
       }
       if (!glyph.awake) {
@@ -376,16 +422,15 @@
      * @param fieldStrength 光标扰动场的强度；探索模式下传 0
      */
     function update(dt, time, progress, fieldStrength) {
-      const radius = POINTER_FIELD_RATIO * viewport.h;
-      const movingStrength = Math.max(0, fieldStrength - POINTER_REST) * 1.4;     // 扣掉"停住时"的那部分，只剩移动带来的强度
+      const radius = TEXT_FIELD_RATIO * viewport.h;
       const px = pointer.x + (window.scrollX || 0), py = pointer.y + (window.scrollY || root.scrollTop || 0);
 
-      /* 首屏"舞台"（字标 + 副标题）的姿态：微微侧身，随时间轻晃、跟着光标转头；页面滚走时向后仰倒、退远。
-         字标在舞台上另有自己的角度（见样式），侧壁因此露得更多 */
+      /* 首屏"舞台"（字标 + 副标题）的姿态：几乎正对观众，只随时间轻晃、跟着光标转一点头 ——
+         角度很小，字是正的，但足够让身后的残影错开；页面滚走时向后仰倒、退远 */
       const leave = clamp(progress, 0, 1);
       if (leave < 0.99) {
-        const turn = (viewport.narrow ? 4 : 8) + Math.sin(time * 0.5) * 1.6 + pointer.sx * 5;
-        const nod = (viewport.narrow ? 5 : 3) + Math.cos(time * 0.4) - pointer.sy * 3 + leave * 40;
+        const turn = (viewport.narrow ? 2 : 3) + Math.sin(time * 0.5) * 1.4 + pointer.sx * 5;
+        const nod = 1.5 + Math.cos(time * 0.4) - pointer.sy * 3.5 + leave * 40;
         const pose = `perspective(${viewport.narrow ? 800 : 1200}px) translateZ(${(-leave * 220).toFixed(1)}px) rotateX(${nod.toFixed(2)}deg) rotateY(${turn.toFixed(2)}deg)`;
         if (pose !== lastPose) { lastPose = pose; heroStage.style.transform = pose; }
       }
@@ -394,13 +439,16 @@
       if (entryClock < 0 && (debugShot || root.classList.contains('ready'))) entryClock = debugShot ? 99 : 0;
       else if (entryClock >= 0) entryClock += dt;
 
+      const wavePhase = time / WAVE_PERIOD;
       groups.forEach((group) => {
         const near = Math.abs(progress - group.index) < 0.75;
         if (!near && !group.awake) return;
-        const strength = near ? (group.resting ? fieldStrength : movingStrength) * group.gain : 0;
+        const strength = near ? fieldStrength * group.gain : 0;
+        const waving = near && group.kinetic && !debugShot && entryClock > 2;       // 入场结束后才开始走波；截图自检时不走
         let awake = false;
         group.glyphs.forEach((glyph) => {
-          if (stepEntry(glyph, dt) || stepGlyph(glyph, strength, radius, px, py, time, dt)) awake = true;
+          const wave = waving ? WAVE_PEAK * Math.pow(Math.max(0, Math.sin((wavePhase - glyph.order * WAVE_STEP) * Math.PI * 2)), 10) : 0;
+          if (stepEntry(glyph) || stepGlyph(glyph, strength, radius, px, py, time, dt, wave)) awake = true;
         });
         group.awake = awake;
       });
@@ -419,8 +467,8 @@
     return { measure: measureGlyphs, update: update };
   })();
   textFx.measure();
-  // 字体换上来之后字宽会变，重新量一次
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
+  // 字体换上来之后字宽会变：重新锁字标的宽度，章节位置也重新量一次
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { textFx.measure(true); measure(); });
 
   /* ==================================================================
    *  渲染器（失败则退化为普通长页）
@@ -489,7 +537,9 @@
   /* ---------------- 常量 ---------------- */
   const PAPER = 0xF2F2EE, INK = 0x101012, BLUE = 0x0028C8, RED = 0xF03A0A, WHITE = 0xFBFBF8;
   const PLANET_RADIUS = 30;
-  const POINTER_FIELD_MAX = PLANET_RADIUS * 0.55;   // 光标扰动范围的世界尺寸上限
+  // 光标扰动笔触的范围（世界尺寸）= 光标落点到镜头的距离 × RIPPLE_REACH，并夹在上下限之间：
+  // 近景里是一小圈，远景里大一些，但不会大到半个星球一起动
+  const RIPPLE_REACH = 0.105, RIPPLE_MIN = 5, RIPPLE_MAX = 13;
   const SEA_LEVEL = -0.25;            // 噪声低于该值即为海
   const PLATEAU_HEIGHT = 0.45;        // 地标脚下台地的高度
   const LANDMARK_SCALE = 1.35;
@@ -642,8 +692,8 @@
       float cs = cos(swirl), sn = sin(swirl);
       transformed.xy = mat2(cs, sn, -sn, cs) * transformed.xy;
       transformed.xy *= appear * (1.0 + min(wake, 1.3) * 0.35);
-      // 掀起的高度跟着扰动范围走：远景里范围大，掀得也高，屏幕上看到的幅度才一致
-      float lift = max(wakePlane * uRippleRadius.x * 1.4, min(wakePointer, 1.2) * uRippleRadius.y) * 0.11;
+      // 掀起的高度跟着扰动范围走：远景里范围大，掀得也高，屏幕上看到的幅度才接近
+      float lift = max(wakePlane * uRippleRadius.x * 0.154, min(wakePointer, 1.2) * (0.55 + uRippleRadius.y * 0.085));
       transformed.z += lift * (0.35 + vDabSeed * 0.9) * (1.0 + 0.3 * sin(uTime * 2.6 + vDabSeed * 12.0));
     #endif
   `;
@@ -1738,9 +1788,7 @@
         hit.copy(direction).multiplyScalar(distance).add(origin);
       }
       pointerStrength = pointer.strength;
-      // 扰动范围按"屏幕上固定大小"换算成世界尺寸：远景里星球很小，换算出的范围就大，看到的始终是同样大的一圈
-      // 封顶在半个星球多一点：远景里再大就是整颗星球一起乱，反而看不出"一圈"了
-      radii.y = clamp(distance * 2 * Math.tan((camera.fov * DEG) / 2) * POINTER_FIELD_RATIO, 3, POINTER_FIELD_MAX);
+      radii.y = clamp(distance * RIPPLE_REACH, RIPPLE_MIN, RIPPLE_MAX);
       dabUniforms.uTwistAxis.value.copy(direction);
     }
     if (debugShot.slice(-1) === 'r') { hit.set(0, PLANET_RADIUS, 3); pointerStrength = 1; radii.y = 9; }   // 调试：强制在星球顶部制造一处扰动

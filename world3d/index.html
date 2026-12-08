@@ -6,14 +6,14 @@
 <meta name="robots" content="noindex">
 <title>jessyan.me · 3D 世界首页原型</title>
 <meta name="claude:search" content="jessyan.me 个人站点的 3D 首页原型：一颗用油画笔触画出来的低多边形小行星。向下滚动，镜头跟着纸飞机依次飞过 4 个开源项目、文章馆和关于，每一站配一张展签式的文字卡片；也可以切到探索模式自己驾驶纸飞机、拾取 20 篇文章。纸白、墨黑、克莱因蓝加信号红，适配手机。也可称为滚动叙事 3D 作品集、油画风小行星首页。">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@500;900&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@500;700&display=swap">
 <script>
 /* 尽早标记：有脚本才启用入场动画；窄屏布局与镜头取景用同一个判断，避免两边不一致 */
 (function () {
   var root = document.documentElement;
   root.classList.add('js');
   if (window.innerWidth <= 760 || window.innerWidth / window.innerHeight < 0.85) root.classList.add('narrow');
-  /* 立体字由 world.js 接管。先打上标记，避免字标用旧的入场动画闪一下。
+  /* 字标的动态（残影、变粗、入场）由 world.js 接管。先打上标记，避免字标用纯 CSS 的入场动画闪一下。
      world.js 是页面末尾的同步脚本，文档解析完成时它要么已经接管（data-fx="on"），要么没加载成功或中途出错 —— 那就退回普通文字 */
   if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
     root.classList.add('fx');
@@ -78,12 +78,17 @@ body.explore #story{opacity:0;visibility:hidden;pointer-events:none;transition:o
 .narrow .ch{align-items:flex-end;padding:76px 14px 16px}
 
 /* 展签：像美术馆墙上的作品说明牌 */
+/* 身后还压着一张：错开的方向朝外（--ex：-1 左 / 1 右 / 0 正下），再往下是一层很淡的落影 */
+.ch{--ex:0}
+html:not(.narrow) .ch--l{--ex:-1}
+html:not(.narrow) .ch--r{--ex:1}
+.panel,.outro .wrap{box-shadow:calc(var(--ex)*7px) 7px 0 -1px var(--plate),calc(var(--ex)*7px) 7px 0 0 var(--ink),calc(var(--ex)*20px) 36px 60px -36px rgba(13,13,15,.42)}
 .panel{width:min(430px,100%);background:var(--plate);outline:1px solid var(--ink);padding:26px 28px 28px}
 .panel--wide{width:min(540px,100%)}
 .panel .k{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--mute)}
 .panel .k b{color:var(--red);font-weight:500}
-.panel h2{margin:8px 0 0;font-size:clamp(30px,3.6vw,46px);line-height:1.04;letter-spacing:-.015em;font-variation-settings:"wght" 900,"wdth" 112;overflow-wrap:anywhere}
-.panel h2.zh{font-family:var(--serif);font-weight:900;letter-spacing:0}
+.panel h2{margin:10px 0 0;font-size:clamp(28px,3.3vw,44px);line-height:1.06;letter-spacing:-.035em;font-variation-settings:"wght" 520,"wdth" 100;overflow-wrap:anywhere}
+.panel h2.zh{font-family:var(--serif);font-weight:700;letter-spacing:.04em}
 .panel .d{margin:12px 0 0;font-family:var(--serif);font-weight:500;font-size:18px;line-height:1.65;text-wrap:pretty}
 .panel .sub{margin:20px 0 0;font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--mute)}
 .panel ul{list-style:none;margin:8px 0 0;padding:0;border-top:1px solid var(--ink)}
@@ -112,49 +117,53 @@ body.explore #story{opacity:0;visibility:hidden;pointer-events:none;transition:o
 body.nogl .panel,body.nogl .panel>*{opacity:1!important;transform:none!important}
 
 /* ---------- 首屏 ---------- */
-.hero{align-items:flex-end;padding-bottom:clamp(36px,7vh,88px)}
-.hero .wrap{max-width:min(680px,100%)}
-.hero .kick{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--mute);animation:fade 1.1s var(--e) .2s both}
-.hero h1{margin:10px 0 0;font-size:clamp(58px,13.5vw,208px);line-height:.84;letter-spacing:-.03em;font-variation-settings:"wght" 900,"wdth" 125;overflow:hidden}
-.hero h1 span{display:inline-block;animation:rise 1.2s var(--e) both}
-.hero h1 span:nth-of-type(2){animation-delay:.05s}.hero h1 span:nth-of-type(3){animation-delay:.1s}.hero h1 span:nth-of-type(4){animation-delay:.15s}.hero h1 span:nth-of-type(5){animation-delay:.2s}.hero h1 span:nth-of-type(6){animation-delay:.25s}.hero h1 span:nth-of-type(7){animation-delay:.3s}
-.narrow .hero h1 br{display:none}
+/* --mark 是字标的字号。首屏这一组文字的间距都按它的比例来，任何宽度下都是同一套比例 */
+.hero{--mark:clamp(92px,12.6vw,196px);align-items:center}
+.hero .wrap{max-width:100%}
+.hero .kick{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--mute);animation:fade 1.1s var(--e) .2s both}
+.hero .kick b{color:var(--red);font-weight:500}
+/* 舞台：左边是两行的字标，右边是竖排的副标题，顶端对齐 */
+.hero .stage{display:flex;align-items:flex-start;gap:calc(var(--mark)*.14);margin-top:calc(var(--mark)*.12)}
+/* 字标：细体，两行等宽。第二行只有三个字母，用更宽的字宽（--d）撑到和第一行一样宽 ——
+   两个 --d 和下面的字距是按实测字宽配出来的一组，要改就一起改。Y 和 a 之间单独收紧：拆成单个字母后字体自带的字偶间距不再生效 */
+.hero h1{--w:280;--d:106;margin:0;font-size:var(--mark);line-height:.84;overflow:hidden}
+.hero h1 .row{display:flex;justify-content:center;white-space:nowrap}
+.hero h1 .row+.row{--d:122.4}
+.hero h1 .c{display:inline-block;font-variation-settings:"wght" var(--w),"wdth" var(--d);animation:rise 1.2s var(--e) both}
+.hero h1 .c+.c{margin-left:-.04em}
+.hero h1 .row+.row .c+.c{margin-left:.02em}
+.hero h1 .row+.row .c:nth-of-type(2){margin-left:-.07em}
+.hero h1 .c:nth-of-type(2){animation-delay:.05s}.hero h1 .c:nth-of-type(3){animation-delay:.1s}.hero h1 .c:nth-of-type(4){animation-delay:.15s}
+.hero h1 .row+.row .c:nth-of-type(1){animation-delay:.2s}.hero h1 .row+.row .c:nth-of-type(2){animation-delay:.25s}.hero h1 .row+.row .c:nth-of-type(3){animation-delay:.3s}
 /* 字标字体没到位前先停住入场动画，避免先用后备字体闪一下 */
 .js:not(.ready) .hero .wrap *{animation-play-state:paused}
-.hero .line{margin:18px 0 0;font-family:var(--serif);font-weight:900;font-size:clamp(22px,2.6vw,36px);line-height:1.3;animation:fade 1.1s var(--e) .45s both}
-.hero .line em{font-style:normal;color:var(--blue)}
-.hero p{margin:14px 0 0;max-width:31em;color:var(--mute);animation:fade 1.1s var(--e) .55s both}
-.hero .cue{display:flex;flex-wrap:wrap;align-items:center;gap:8px 26px;margin-top:26px;font-family:var(--mono);font-size:13px;animation:fade 1.1s var(--e) .65s both}
+/* 副标题：竖排宋体，两列，从右往左读；要强调的四个字旁边点着重号 */
+.hero .line{writing-mode:vertical-rl;margin:calc(var(--mark)*.07) 0 0;font-family:var(--serif);font-weight:500;font-size:clamp(13px,1.2vw,18px);line-height:2.1;letter-spacing:.34em;white-space:nowrap;animation:fade 1.1s var(--e) .45s both}
+.hero .line em{font-style:normal;-webkit-text-emphasis:filled dot var(--red);text-emphasis:filled dot var(--red);-webkit-text-emphasis-position:over right;text-emphasis-position:over right}
+.hero p{margin:calc(var(--mark)*.2) 0 0;max-width:27em;font-size:14.5px;line-height:1.8;color:var(--mute);animation:fade 1.1s var(--e) .55s both}
+.hero .cue{display:flex;flex-wrap:wrap;align-items:center;gap:8px 26px;margin-top:14px;font-family:var(--mono);font-size:12px;animation:fade 1.1s var(--e) .65s both}
 .hero .cue span{display:inline-flex;align-items:center;gap:12px;min-height:44px}
 .hero .cue span::before{content:"";width:1px;height:34px;background:var(--ink);transform-origin:top;animation:cue 2.2s var(--e) infinite}
 .hero .cue a{min-height:44px;display:inline-flex;align-items:center;background:linear-gradient(var(--ink),var(--ink)) 0 76%/100% 1px no-repeat}
-.narrow .hero{padding-bottom:22px}
+.narrow .hero{--mark:clamp(76px,25vw,118px);align-items:flex-end;padding-bottom:22px}
+.narrow .hero p{margin-top:calc(var(--mark)*.16);font-size:14px}
 @keyframes rise{from{transform:translateY(105%)}to{transform:none}}
 @keyframes fade{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 @keyframes cue{0%{transform:scaleY(0);transform-origin:top}45%{transform:scaleY(1);transform-origin:top}55%{transform:scaleY(1);transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
 
-/* ---------- 立体字：脚本把文字拆成独立的字块后生效（html.fx） ---------- */
+/* ---------- 文字的动态：脚本把文字拆成独立的字块后生效（html.fx） ---------- */
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;-webkit-user-select:none;user-select:none}
-.nb{white-space:nowrap}
 .gw{display:inline-block;white-space:nowrap}
 .g{display:inline-block;position:relative}
-.g i{position:absolute;left:0;top:0;font-style:normal;pointer-events:none;-webkit-user-select:none;user-select:none}
-.g b{position:relative;display:inline-block;font-weight:inherit}
-.g .gs{color:var(--ink);opacity:.2;filter:blur(.045em)}
-/* 字标和副标题同在一块"舞台"上：舞台微微侧身，字标在上面另有角度并挤出厚度，字母各自立起来。
-   小字不上舞台 —— 转过角度的小字在普通分辨率的屏幕上会发虚。
-   不能用 opacity 做淡入 —— 它会把三维子树压平 */
-.fx .hero .stage{transform-style:preserve-3d}
-.fx .hero h1{overflow:visible;transform-style:preserve-3d;transform:rotateX(2deg) rotateY(7deg)}
-.fx.narrow .hero h1{transform:rotateX(4deg) rotateY(6deg)}
-.fx .hero h1 span{animation:none;visibility:hidden;transform-style:preserve-3d}
-.fx .hero h1 span.on{visibility:visible}
-/* 展签是一块有厚度的板，标题是带侧边的字块：侧边朝外露出来，方向跟着它所在的那一侧走（--ex：-1 左 / 1 右 / 0 正下） */
-.fx .ch{--ex:0}
-.fx:not(.narrow) .ch--l{--ex:-1}
-.fx:not(.narrow) .ch--r{--ex:1}
-.fx .panel,.fx .outro .wrap{box-shadow:calc(var(--ex)*1px) 1px 0 var(--blue),calc(var(--ex)*2px) 2px 0 var(--blue),calc(var(--ex)*3px) 3px 0 var(--blue),calc(var(--ex)*4px) 4px 0 var(--blue),calc(var(--ex)*5px) 5px 0 var(--blue),calc(var(--ex)*6px) 6px 0 var(--blue),calc(var(--ex)*7px) 7px 0 var(--blue),calc(var(--ex)*8px) 8px 0 var(--blue)}
-.fx .panel h2,.fx .outro h2{text-shadow:calc(var(--ex)*1px) 1px 0 var(--blue),calc(var(--ex)*2px) 2px 0 var(--blue),calc(var(--ex)*3px) 3px 0 var(--blue)}
+/* 舞台是一个三维空间，字标浮在纸面上方一点。字母各自是一个小的三维物体：正面一层墨色，
+   身后几层只有描边的残影，位置 = 相邻两层的错位（--ex / --ey / --ez）× 层号（--k）。
+   从舞台到残影，中间每一层都要保留三维；也不能用 opacity 做淡入 —— 它会把三维子树压平 */
+.fx .hero .stage,.fx .hero h1 .row{transform-style:preserve-3d}
+.fx .hero h1{overflow:visible;transform-style:preserve-3d;transform:translateZ(calc(var(--mark)*.12))}
+.fx .hero h1 .c{animation:none;visibility:hidden;transform-style:preserve-3d}
+.fx .hero h1 .c.on{visibility:visible}
+.hero h1 .c i{position:absolute;left:0;top:0;font-style:normal;color:transparent;-webkit-text-stroke:1px var(--ink);pointer-events:none;-webkit-user-select:none;user-select:none;transform:translate3d(calc(var(--ex)*var(--k)),calc(var(--ey)*var(--k)),calc(var(--ez)*var(--k)))}
+.hero h1 .c b{position:relative;display:inline-block;font-weight:inherit}
 /* 展签的朝向由脚本逐帧写入。登记成不继承的属性：每帧改它时不必连带重算卡片里所有字块的样式 */
 @property --rx{syntax:'<angle>';inherits:false;initial-value:3deg}
 @property --ry{syntax:'<angle>';inherits:false;initial-value:0deg}
@@ -164,7 +173,7 @@ body.nogl .panel,body.nogl .panel>*{opacity:1!important;transform:none!important
 
 /* ---------- 尾声 ---------- */
 .outro .wrap{width:min(560px,100%);background:var(--plate);outline:1px solid var(--ink);padding:26px 28px 14px}
-.outro h2{margin:0;font-family:var(--serif);font-weight:900;font-size:clamp(28px,3.4vw,42px);line-height:1.2}
+.outro h2{margin:0;font-family:var(--serif);font-weight:700;font-size:clamp(28px,3.4vw,42px);line-height:1.2;letter-spacing:.06em}
 .outro p{margin:10px 0 0;color:var(--mute)}
 .outro footer{margin-top:20px;padding-top:6px;border-top:1px solid var(--rule);display:flex;flex-wrap:wrap;justify-content:center;gap:0 18px;font-family:var(--mono);font-size:12px;color:var(--mute)}
 .outro footer a,.outro footer span{min-height:44px;display:inline-flex;align-items:center}
@@ -180,7 +189,7 @@ body.nogl .panel,body.nogl .panel>*{opacity:1!important;transform:none!important
 #card{position:fixed;z-index:16;left:clamp(12px,4vw,40px);bottom:clamp(12px,4vh,40px);width:min(430px,calc(100vw - 24px));background:var(--ink);color:var(--paper);padding:22px 24px 24px;transform:translateY(calc(100% + 60px));transition:transform .8s var(--e)}
 #card.on{transform:none}
 #card .k{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:#FF7A52}
-#card h2{margin:6px 0 0;font-size:clamp(26px,4vw,40px);line-height:1.05;letter-spacing:-.01em;font-variation-settings:"wght" 900,"wdth" 112;overflow-wrap:anywhere}
+#card h2{margin:6px 0 0;font-size:clamp(26px,4vw,40px);line-height:1.05;letter-spacing:-.03em;font-variation-settings:"wght" 600,"wdth" 100;overflow-wrap:anywhere}
 #card p{margin:10px 0 0;font-size:15px;opacity:.86}
 #card .row{display:flex;align-items:center;gap:14px;margin-top:18px}
 #card a{display:inline-flex;align-items:center;min-height:46px;padding:0 18px;background:var(--paper);color:var(--ink);font-weight:700;font-size:14px;transition:background .4s var(--e),color .4s var(--e)}
@@ -236,10 +245,10 @@ body.explore.moved #hint{opacity:0}
 <main id="story">
   <section class="ch hero" data-ch="hero">
     <div class="wrap">
-      <div class="kick">全栈开发者 · 开源作者</div>
+      <div class="kick"><b>00</b> / 全栈开发者 · 开源作者</div>
       <div class="stage">
-        <h1 aria-label="JessYan"><span>J</span><span>e</span><span>s</span><span>s</span><br><span>Y</span><span>a</span><span>n</span></h1>
-        <div class="line">把问题拆清楚，把方案<span class="nb"><em>落到实处</em>。</span></div>
+        <h1 aria-label="JessYan"><span class="row"><span class="c">J</span><span class="c">e</span><span class="c">s</span><span class="c">s</span></span><span class="row"><span class="c">Y</span><span class="c">a</span><span class="c">n</span></span></h1>
+        <div class="line">把问题拆清楚，<br>把方案<em>落到实处</em>。</div>
       </div>
       <p>一颗画出来的小行星：4 个开源项目各立一座地标，20 篇文章散落其间。向下滚动，纸飞机带你飞一圈。</p>
       <div class="cue"><span>向下滚动</span><a href="https://jessyan.me/posts/" target="_blank" rel="noopener">直接读文章 →</a></div>
