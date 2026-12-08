@@ -1,75 +1,210 @@
 ---
-layout: default
+# 3D 首页。独立成页：有自己的顶栏、样式和脚本，所以不套 default 布局
+layout: null
 ---
-{%- comment -%} map 只作用于数组，last 返回的是单个文档，不能链式 map {%- endcomment -%}
+{%- comment -%}
+  内容全部来自站点数据（_config.yml 的 projects / owner，以及 _posts），这里不写死任何一条。
+  星球上只有 4 个项目地标位（造型和机位是按位置调好的），所以只取前 4 个项目。
+  章节顺序：开场 → 项目… → 文章馆 → 关于 → 尾声。展签左右交替；
+  assets/js/world.js 按每个章节的 data-ch 找到对应的地标，按 ch--l / ch--r 决定镜头把主体让到哪一侧。
+{%- endcomment -%}
+{%- assign projects = site.projects | slice: 0, 4 -%}
+{%- assign project_count = projects | size -%}
+{%- assign post_count = site.posts | size -%}
+{%- assign landmark_count = project_count | plus: 2 -%}
 {%- assign oldest_post = site.posts | last -%}
 {%- assign first_year = oldest_post.date | date: '%Y' -%}
-<div class="wrap">
-  <section class="hero">
-    <span class="pill"><span class="pill__dot"></span>持续维护中 · 开源 · 全栈</span>
-    <h1 class="hero__name">{{ site.owner.name }}<br><span class="hero__accent">开源与架构</span></h1>
-    <p class="hero__tagline">{{ site.tagline }}</p>
-    <p class="hero__bio">{{ site.owner.bio }}</p>
-    <div class="hero__actions">
-      <a class="btn btn--primary" href="/posts/">读文章{% include icon.html name="arrow-right" %}</a>
-      <a class="btn btn--ghost" href="https://github.com/{{ site.owner.github }}">{% include icon.html name="github" %}GitHub</a>
-    </div>
+{%- assign posts_no = project_count | plus: 1 | prepend: '0' | slice: -2, 2 -%}
+{%- assign about_no = project_count | plus: 2 | prepend: '0' | slice: -2, 2 -%}
+{%- assign posts_side = project_count | modulo: 2 -%}
+{%- assign about_side = project_count | plus: 1 | modulo: 2 -%}
+<!DOCTYPE html>
+<html lang="{{ site.lang | default: 'zh-CN' }}">
+<head>
+{%- include head-meta.html %}
+<meta name="theme-color" content="#F2F2EE">
+<link rel="preload" href="/assets/fonts/archivo-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+/* 尽早标记：有脚本才启用入场动画；窄屏布局与镜头取景用同一个判断，避免两边不一致 */
+(function () {
+  var root = document.documentElement;
+  root.classList.add('js');
+  if (window.innerWidth <= 760 || window.innerWidth / window.innerHeight < 0.85) root.classList.add('narrow');
+  /* 字标的动态（残影、变粗、入场）由 world.js 接管。先打上标记，避免字标用纯 CSS 的入场动画闪一下。
+     world.js 是页面末尾的同步脚本，文档解析完成时它要么已经接管（data-fx="on"），要么没加载成功或中途出错 —— 那就退回普通文字 */
+  if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+    root.classList.add('fx');
+    document.addEventListener('DOMContentLoaded', function () { if (root.getAttribute('data-fx') !== 'on') root.classList.remove('fx'); });
+  }
+  /* 字标字体加载完（或最多等 1.5 秒）再放行首屏入场动画 */
+  function markReady() { root.classList.add('ready'); }
+  try { document.fonts.load('1em Archivo').then(markReady, markReady); } catch (error) { markReady(); }
+  setTimeout(markReady, 1500);
+})();
+</script>
+<style>{% include world.css %}</style>
+{%- comment -%} 没有脚本就没有 3D 画面：每个章节不必再占满一屏，收成一张普通的长页 {%- endcomment %}
+<noscript><style>.ch{min-height:0;padding-top:28px;padding-bottom:28px}.hero{padding-top:96px}#gl,.bar,.dots,.btn-fly,#card,#toast,#radar,#hint,#stick{display:none}</style></noscript>
+</head>
+<body>
+<a class="skip" href="#story">跳到主要内容</a>
+<canvas id="gl" aria-hidden="true"></canvas>
+<div id="labels" aria-hidden="true"></div>
+<div class="bar" aria-hidden="true"><i></i></div>
 
-    {%- comment %} 只放能从站点数据算出来的真实数字，不编造 star 数 {% endcomment -%}
-    <div class="stats">
-      <div class="stat">
-        <div class="stat__label">文章</div>
-        <div class="stat__num">{{ site.posts | size }} 篇</div>
+<header class="top">
+  <a href="/" aria-current="page">jessyan.me</a>
+  <nav aria-label="站点导航">
+    <a class="story-only" href="/posts/">文章</a>
+    <a class="story-only wide-only" href="/tags/">标签</a>
+    <a class="story-only" href="/about/">关于</a>
+    <span class="chip explore-only">已拾取<b id="countN">00</b>/ {{ post_count }} 篇</span>
+    <button class="btn-fly story-only needs-gl" id="flyTop" type="button">驾驶纸飞机</button>
+    <button class="btn-fly explore-only" id="flyExit" type="button">返回</button>
+  </nav>
+</header>
+
+<nav class="dots story-only" aria-label="章节">
+  <button type="button" aria-label="开场"><span>开场</span></button>
+  {%- for proj in projects %}
+  <button type="button" aria-label="{{ proj.name | escape }}"><span>{{ forloop.index | prepend: '0' | slice: -2, 2 }} {{ proj.name | escape }}</span></button>
+  {%- endfor %}
+  <button type="button" aria-label="文章馆"><span>{{ posts_no }} 文章馆</span></button>
+  <button type="button" aria-label="关于"><span>{{ about_no }} 关于</span></button>
+  <button type="button" aria-label="自己飞"><span>自己飞</span></button>
+</nav>
+
+<main id="story">
+  <section class="ch hero" data-ch="hero">
+    <div class="wrap">
+      <div class="kick"><b>00</b> / {{ site.tagline | escape }}</div>
+      <div class="stage">
+        {%- comment -%} 字标是按这七个字母的字宽配好的一组排版（见 world.css），所以直接写在这里，不从站点名生成 {%- endcomment %}
+        <h1 aria-label="{{ site.owner.name | escape }}"><span class="row"><span class="c">J</span><span class="c">e</span><span class="c">s</span><span class="c">s</span></span><span class="row"><span class="c">Y</span><span class="c">a</span><span class="c">n</span></span></h1>
+        <div class="line">把问题拆清楚，<br>把方案<em>落到实处</em>。</div>
       </div>
-      <div class="stat">
-        <div class="stat__label">开源项目</div>
-        <div class="stat__num">{{ site.projects | size }} 个</div>
-      </div>
-      <div class="stat">
-        <div class="stat__label">写作起点</div>
-        <div class="stat__num">{{ first_year }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat__label">主题</div>
-        <div class="stat__num">{{ site.tags | size }} 个</div>
-      </div>
+      <p>一颗画出来的小行星：{{ project_count }} 个开源项目各立一座地标，{{ post_count }} 篇文章散落其间。向下滚动，纸飞机带你飞一圈。</p>
+      <div class="cue"><span>向下滚动</span><a href="/posts/">直接读文章 →</a></div>
     </div>
   </section>
 
-  {%- if site.projects and site.projects != empty %}
-  <section class="section">
-    <div class="section-head">
-      <h2 class="section-head__title">开源项目</h2>
-      <a class="section-head__more" href="https://github.com/{{ site.owner.github }}?tab=repositories">全部仓库 →</a>
-    </div>
-    <ul class="project-grid">
-      {%- for proj in site.projects %}
-      <li>
-        <a class="project-card" href="{{ proj.url }}">
-          <span class="project-card__name">{{ proj.name }}{% include icon.html name="external" %}</span>
-          <span class="project-card__desc">{{ proj.desc }}</span>
-          {%- if proj.lang or proj.stars %}
-          <span class="project-card__meta">
-            {%- if proj.lang %}<span><i class="lang-dot"></i>{{ proj.lang }}</span>{% endif %}
-            {%- if proj.stars %}<span>{% include icon.html name="star" %}{{ proj.stars }}</span>{% endif %}
-          </span>
-          {%- endif %}
-        </a>
-      </li>
-      {%- endfor %}
-    </ul>
-  </section>
-  {%- endif %}
+  {%- for proj in projects %}
+  {%- assign side = forloop.index0 | modulo: 2 %}
+  {%- comment -%} 相关文章：按 _config.yml 里填的文件名逐个去找，找不到的跳过 {%- endcomment -%}
+  {%- assign related = '' | split: '' -%}
+  {%- for slug in proj.posts -%}
+    {%- assign hit = site.posts | where: 'slug', slug | first -%}
+    {%- if hit -%}{%- assign related = related | push: hit -%}{%- endif -%}
+  {%- endfor %}
 
-  <section class="section">
-    <div class="section-head">
-      <h2 class="section-head__title">最新文章</h2>
-      <a class="section-head__more" href="/posts/">全部 {{ site.posts | size }} 篇 →</a>
-    </div>
-    <ul class="post-list">
-      {%- for post in site.posts limit: site.recent_posts %}
-      {%- include post-item.html post=post index=forloop.index %}
-      {%- endfor %}
-    </ul>
+  <section class="ch {% if side == 0 %}ch--l{% else %}ch--r{% endif %}" data-ch="project-{{ forloop.index0 }}">
+    <article class="panel">
+      <div class="k"><b>{{ forloop.index | prepend: '0' | slice: -2, 2 }}</b> / 开源项目{% if proj.lang %} · {{ proj.lang | escape }}{% endif %}</div>
+      <h2>{{ proj.name | escape }}</h2>
+      {%- if proj.desc %}
+      <p class="d">{{ proj.desc | escape }}</p>
+      {%- endif %}
+      {%- if related.size > 0 %}
+      <div class="sub">相关文章</div>
+      <ul>
+        {%- for post in related %}
+        <li><a href="{{ post.url }}">{{ post.title | strip | escape }}</a></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+      <div class="acts"><a class="cta" href="{{ proj.url }}" target="_blank" rel="noopener">{% if proj.url contains 'github.com' %}在 GitHub 打开{% else %}打开项目{% endif %} ↗</a></div>
+    </article>
   </section>
-</div>
+  {%- endfor %}
+
+  <section class="ch {% if posts_side == 0 %}ch--l{% else %}ch--r{% endif %}" data-ch="posts">
+    <article class="panel panel--wide">
+      <div class="k"><b>{{ posts_no }}</b> / 文章馆 · {{ post_count }} 篇</div>
+      <h2 class="zh">最新文章</h2>
+      <ul>
+        {%- for post in site.posts limit: site.recent_posts %}
+        <li><a href="{{ post.url }}"><time datetime="{{ post.date | date: '%Y-%m-%d' }}">{{ post.date | date: '%Y.%m.%d' }}</time>{{ post.title | strip | escape }}</a></li>
+        {%- endfor %}
+      </ul>
+      <div class="acts"><a class="cta" href="/posts/">全部 {{ post_count }} 篇 →</a></div>
+    </article>
+  </section>
+
+  <section class="ch {% if about_side == 0 %}ch--l{% else %}ch--r{% endif %}" data-ch="about">
+    <article class="panel">
+      <div class="k"><b>{{ about_no }}</b> / 关于</div>
+      <h2>{{ site.owner.name | escape }}</h2>
+      <p class="d">{{ site.owner.bio | escape }}</p>
+      <div class="links">
+        {%- if site.owner.github %}
+        <a href="https://github.com/{{ site.owner.github }}" target="_blank" rel="noopener">GitHub</a>
+        {%- endif %}
+        {%- if site.owner.juejin %}
+        <a href="{{ site.owner.juejin }}" target="_blank" rel="noopener">掘金</a>
+        {%- endif %}
+        {%- if site.owner.jianshu %}
+        <a href="{{ site.owner.jianshu }}" target="_blank" rel="noopener">简书</a>
+        {%- endif %}
+        {%- if site.owner.weibo %}
+        <a href="{{ site.owner.weibo }}" target="_blank" rel="noopener">微博</a>
+        {%- endif %}
+        {%- if site.owner.stackexchange %}
+        <a href="{{ site.owner.stackexchange }}" target="_blank" rel="noopener">Stack Overflow</a>
+        {%- endif %}
+      </div>
+      <div class="acts"><a class="cta" href="/about/">关于我 →</a></div>
+    </article>
+  </section>
+
+  <section class="ch ch--c outro" data-ch="outro">
+    <div class="wrap">
+      <h2>自己飞一圈</h2>
+      <p>滚动只带你看了 {{ landmark_count }} 座地标。换成自己驾驶，星球上还有 {{ post_count }} 张纸页等着拾取。</p>
+      <div class="acts">
+        <button class="cta needs-gl" id="flyOutro" type="button">驾驶纸飞机</button>
+        <a class="cta cta--ghost" href="/posts/">读全部文章 →</a>
+      </div>
+      <footer>
+        <span>&copy; {{ 'now' | date: '%Y' }} {{ site.owner.name | escape }} &middot; 由 Jekyll 构建</span>
+        <a href="/feed.xml">RSS</a>
+        {%- if site.owner.github %}
+        <a href="https://github.com/{{ site.owner.github }}" target="_blank" rel="noopener">GitHub</a>
+        {%- endif %}
+      </footer>
+    </div>
+  </section>
+</main>
+
+{%- comment -%} 探索模式的界面。这里的链接开新标签页：在当前页打开会丢掉正在飞的这一局 {%- endcomment %}
+<aside id="card" aria-live="polite">
+  <div class="k" id="cardK"></div>
+  <h2 id="cardN"></h2>
+  <p id="cardD"></p>
+  <div class="row"><a id="cardA" href="/" target="_blank" rel="noopener"></a><span class="key">Enter</span></div>
+</aside>
+<div id="toast" role="status"><span class="k" id="toastK"></span><a id="toastA" href="/posts/" target="_blank" rel="noopener"></a></div>
+<canvas id="radar" width="264" height="264" aria-hidden="true"></canvas>
+<div id="hint"></div>
+<div id="stick" aria-hidden="true"><i></i></div>
+
+{%- comment -%}
+  给 world.js 的内容数据：地标上的文字、星球上要撒的纸页（每篇文章一张）。
+  JSON 放在 script 标签里，把 "</" 写成 "<\/"（JSON 里合法的转义），标题里就算出现 </script> 也不会把标签提前结束。
+{%- endcomment -%}
+{%- capture world_json -%}
+{"projects":[
+{%- for proj in projects -%}
+{"name":{{ proj.name | jsonify }},"desc":{{ proj.desc | default: '' | jsonify }},"url":{{ proj.url | jsonify }}}{% unless forloop.last %},{% endunless %}
+{%- endfor -%}
+],"posts":[
+{%- for post in site.posts -%}
+[{{ post.title | strip | jsonify }},{{ post.url | jsonify }}]{% unless forloop.last %},{% endunless %}
+{%- endfor -%}
+],"firstYear":{{ first_year | jsonify }},"owner":{"name":{{ site.owner.name | jsonify }},"bio":{{ site.owner.bio | jsonify }}}}
+{%- endcapture %}
+<script type="application/json" id="world-data">{{ world_json | replace: '</', '<\/' }}</script>
+{%- comment -%} three.js 的版本固定；world.js 每次构建换一个查询串，部署后不会被旧缓存挡住 {%- endcomment %}
+<script src="/assets/js/three.min.js?v=r149"></script>
+<script src="/assets/js/world.js?v={{ site.time | date: '%Y%m%d%H%M%S' }}"></script>
+</body>
+</html>

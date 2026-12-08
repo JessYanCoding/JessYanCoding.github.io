@@ -26,28 +26,35 @@ owner:
   linkedin:
 
 # 首页展示的开源项目
+# 首页的小行星上只有 4 个项目地标位：按这里的顺序入座，第 5 个起不在首页展示（关于页仍会全部列出）
 projects:
   # stars 字段留空即不显示 —— 需要真实数字，不编造
+  # posts：首页该项目展签里列出的相关文章，填 _posts 里的文件名去掉日期和扩展名的那一段；
+  #        写错或文章不存在的条目会被跳过，整项留空则不显示"相关文章"。手机上只显示前 2 篇，把最想让人看到的排在前面
   - name:         MVPArms
     url:          https://github.com/JessYanCoding/MVPArms
     desc:         整合大量主流开源项目的 Android MVP 快速集成框架
     lang:         Java
     stars:
+    posts:        [andorid-MVPArms-intro, why-use-mvp-dagger, mvp-consider]
   - name:         AndroidAutoSize
     url:          https://github.com/JessYanCoding/AndroidAutoSize
     desc:         低侵入性的 Android 屏幕适配方案
     lang:         Java
     stars:
+    posts:        [autosize-publish, autosize-introduce, smallestwidth-introduce]
   - name:         RetrofitUrlManager
     url:          https://github.com/JessYanCoding/RetrofitUrlManager
     desc:         运行时动态改变 Retrofit 的 BaseUrl
     lang:         Java
     stars:
+    posts:        [BaseUrl-Solution, retrofiturlmanager-intro]
   - name:         ArmsComponent
     url:          https://github.com/JessYanCoding/ArmsComponent
     desc:         MVPArms 官方快速组件化方案
     lang:         Java
     stars:
+    posts:        [ArmsComponent, ArmsComponent-Template]
 
 # ---------------------------------------------------------------------------
 #  Build
@@ -57,8 +64,8 @@ future:           true
 highlighter:      rouge
 markdown:         kramdown
 
-# 首页展示的最新文章数量
-recent_posts:     8
+# 首页"文章馆"展签里列出的最新文章数量（窄屏只显示前 4 篇，见 _includes/world.css）
+recent_posts:     6
 chars_per_minute: 350   # 中文按字符估算阅读时间
 
 # 保持既有文章 URL 不变（/habit/、/templates/ ...），不要改

@@ -1,0 +1,31 @@
+{%- comment -%}
+  每个页面都要有的那部分 <head>：字符集、标题与描述、canonical、Open Graph、图标、订阅。
+  不含样式和主题脚本 —— default 布局和 3D 首页各自接自己的。
+{%- endcomment -%}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{%- assign page_title = page.title | default: site.title -%}
+{%- assign page_desc = page.description | default: page.excerpt | default: site.description | strip_html | strip_newlines | truncate: 160 -%}
+<title>{% if page.title %}{{ page.title }} · {{ site.title }}{% else %}{{ site.title }} · {{ site.tagline }}{% endif %}</title>
+<meta name="description" content="{{ page_desc }}">
+{%- if page.tags and page.tags != empty %}
+<meta name="keywords" content="{{ page.tags | join: ', ' }}">
+{%- endif %}
+<link rel="canonical" href="{{ page.url | absolute_url }}">
+
+<!-- Open Graph -->
+<meta property="og:type" content="{% if page.layout == 'post' %}article{% else %}website{% endif %}">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:site_name" content="{{ site.title }}">
+<meta property="og:title" content="{{ page_title }}">
+<meta property="og:description" content="{{ page_desc }}">
+<meta property="og:url" content="{{ page.url | absolute_url }}">
+<meta property="og:image" content="{{ '/images/avatar.jpg' | absolute_url }}">
+{%- if page.layout == 'post' %}
+<meta property="article:published_time" content="{{ page.date | date_to_xmlschema }}">
+{%- for tag in page.tags %}<meta property="article:tag" content="{{ tag }}">{% endfor %}
+{%- endif %}
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/images/avatar.jpg">
+<link rel="alternate" type="application/atom+xml" title="{{ site.title }}" href="/feed.xml">
