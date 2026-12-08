@@ -13,6 +13,12 @@
   var root = document.documentElement;
   root.classList.add('js');
   if (window.innerWidth <= 760 || window.innerWidth / window.innerHeight < 0.85) root.classList.add('narrow');
+  /* 立体字由 world.js 接管。先打上标记，避免字标用旧的入场动画闪一下。
+     world.js 是页面末尾的同步脚本，文档解析完成时它要么已经接管（data-fx="on"），要么没加载成功或中途出错 —— 那就退回普通文字 */
+  if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+    root.classList.add('fx');
+    document.addEventListener('DOMContentLoaded', function () { if (root.getAttribute('data-fx') !== 'on') root.classList.remove('fx'); });
+  }
   /* 字标字体加载完（或最多等 1.5 秒）再放行首屏入场动画 */
   function markReady() { root.classList.add('ready'); }
   try { document.fonts.load('900 1em Archivo').then(markReady, markReady); } catch (error) { markReady(); }
@@ -127,6 +133,35 @@ body.nogl .panel,body.nogl .panel>*{opacity:1!important;transform:none!important
 @keyframes fade{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 @keyframes cue{0%{transform:scaleY(0);transform-origin:top}45%{transform:scaleY(1);transform-origin:top}55%{transform:scaleY(1);transform-origin:bottom}100%{transform:scaleY(0);transform-origin:bottom}}
 
+/* ---------- 立体字：脚本把文字拆成独立的字块后生效（html.fx） ---------- */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;-webkit-user-select:none;user-select:none}
+.nb{white-space:nowrap}
+.gw{display:inline-block;white-space:nowrap}
+.g{display:inline-block;position:relative}
+.g i{position:absolute;left:0;top:0;font-style:normal;pointer-events:none;-webkit-user-select:none;user-select:none}
+.g b{position:relative;display:inline-block;font-weight:inherit}
+.g .gs{color:var(--ink);opacity:.2;filter:blur(.045em)}
+/* 字标和副标题同在一块"舞台"上：舞台微微侧身，字标在上面另有角度并挤出厚度，字母各自立起来。
+   小字不上舞台 —— 转过角度的小字在普通分辨率的屏幕上会发虚。
+   不能用 opacity 做淡入 —— 它会把三维子树压平 */
+.fx .hero .stage{transform-style:preserve-3d}
+.fx .hero h1{overflow:visible;transform-style:preserve-3d;transform:rotateX(2deg) rotateY(7deg)}
+.fx.narrow .hero h1{transform:rotateX(4deg) rotateY(6deg)}
+.fx .hero h1 span{animation:none;visibility:hidden;transform-style:preserve-3d}
+.fx .hero h1 span.on{visibility:visible}
+/* 展签是一块有厚度的板，标题是带侧边的字块：侧边朝外露出来，方向跟着它所在的那一侧走（--ex：-1 左 / 1 右 / 0 正下） */
+.fx .ch{--ex:0}
+.fx:not(.narrow) .ch--l{--ex:-1}
+.fx:not(.narrow) .ch--r{--ex:1}
+.fx .panel,.fx .outro .wrap{box-shadow:calc(var(--ex)*1px) 1px 0 var(--blue),calc(var(--ex)*2px) 2px 0 var(--blue),calc(var(--ex)*3px) 3px 0 var(--blue),calc(var(--ex)*4px) 4px 0 var(--blue),calc(var(--ex)*5px) 5px 0 var(--blue),calc(var(--ex)*6px) 6px 0 var(--blue),calc(var(--ex)*7px) 7px 0 var(--blue),calc(var(--ex)*8px) 8px 0 var(--blue)}
+.fx .panel h2,.fx .outro h2{text-shadow:calc(var(--ex)*1px) 1px 0 var(--blue),calc(var(--ex)*2px) 2px 0 var(--blue),calc(var(--ex)*3px) 3px 0 var(--blue)}
+/* 展签的朝向由脚本逐帧写入。登记成不继承的属性：每帧改它时不必连带重算卡片里所有字块的样式 */
+@property --rx{syntax:'<angle>';inherits:false;initial-value:3deg}
+@property --ry{syntax:'<angle>';inherits:false;initial-value:0deg}
+.fx:not(.narrow) .ch.in .panel{transform:perspective(1400px) rotateX(var(--rx,3deg)) rotateY(var(--ry,0deg))}
+/* 光标移上去（或键盘聚焦到里面）时展签转过来正对着你：要读、要点的时候，字是正的、清楚的 */
+.fx:not(.narrow) .ch.in .panel:hover,.fx:not(.narrow) .ch.in .panel:focus-within{transform:perspective(1400px) rotateX(0deg) rotateY(0deg)}
+
 /* ---------- 尾声 ---------- */
 .outro .wrap{width:min(560px,100%);background:var(--plate);outline:1px solid var(--ink);padding:26px 28px 14px}
 .outro h2{margin:0;font-family:var(--serif);font-weight:900;font-size:clamp(28px,3.4vw,42px);line-height:1.2}
@@ -202,8 +237,10 @@ body.explore.moved #hint{opacity:0}
   <section class="ch hero" data-ch="hero">
     <div class="wrap">
       <div class="kick">全栈开发者 · 开源作者</div>
-      <h1 aria-label="JessYan"><span>J</span><span>e</span><span>s</span><span>s</span><br><span>Y</span><span>a</span><span>n</span></h1>
-      <div class="line">把问题拆清楚，把方案<em>落到实处</em>。</div>
+      <div class="stage">
+        <h1 aria-label="JessYan"><span>J</span><span>e</span><span>s</span><span>s</span><br><span>Y</span><span>a</span><span>n</span></h1>
+        <div class="line">把问题拆清楚，把方案<span class="nb"><em>落到实处</em>。</span></div>
+      </div>
       <p>一颗画出来的小行星：4 个开源项目各立一座地标，20 篇文章散落其间。向下滚动，纸飞机带你飞一圈。</p>
       <div class="cue"><span>向下滚动</span><a href="https://jessyan.me/posts/" target="_blank" rel="noopener">直接读文章 →</a></div>
     </div>

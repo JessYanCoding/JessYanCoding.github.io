@@ -23,7 +23,8 @@
   const DEG = Math.PI / 180;
   const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const coarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-  // 调试入口：#shot-<章节序号> / #shot-explore / #shot-near / #shot-reveal，用于截图自检
+  // 调试入口：#shot-<章节序号> / #shot-explore / #shot-near / #shot-reveal，用于截图自检。
+  // 章节序号后可加后缀：r = 在星球顶部强制制造一处笔触扰动，t = 光标停在左侧文字上
   const debugShot = location.hash.indexOf('#shot-') === 0 ? location.hash.slice(6) : '';
 
   /* ==================================================================
@@ -36,6 +37,7 @@
   let stops = [];
   let forcedProgress = null;      // 仅调试截图用：跳过真实滚动，直接指定章节进度
   let lastRatio = '';
+  let textFx = null;              // 文字的立体感与扰动，见下方 1b
 
   // 每个章节在滚动轴上的"停留区间"：章节顶到达视口顶 ~ 章节底到达视口底
   function measure() {
@@ -48,6 +50,7 @@
       const rect = el.getBoundingClientRect(), top = rect.top + scrollTop;
       return { start: top, end: Math.max(top, top + rect.height - viewport.h) };
     });
+    if (textFx) textFx.measure();
   }
 
   // 返回 0 ~ N-1 的连续章节进度：停留区间内是整数，区间之间线性过渡
@@ -76,6 +79,350 @@
   measure();
 
   /* ==================================================================
+   *  光标：3D 笔触的扰动和文字的扰动共用同一个"场"
+   * ================================================================== */
+  const POINTER_FIELD_RATIO = 0.3;    // 扰动范围的半径占视口高度的比例。3D 与文字用同一个值，屏幕上看是同一个圈
+  const POINTER_REST = 0.42;          // 光标停住不动时保留的强度：悬停处始终有一圈缓慢起伏的扰动
+  const POINTER_GAIN = 1.15;          // 光标移动带来的额外强度
+  const POINTER_MAX = 1.55;           // 强度上限
+  const TOUCH_PULSE = 0.8;            // 手指按下时直接给到的能量：触屏没有悬停，按一下就是一圈
+  const TOUCH_LINGER_MS = 450;        // 手指抬起（或被滚动接管）后，扰动再停留多久才散去
+  const pointer = {
+    x: 0, y: 0, seen: false, lastTime: 0, energy: 0, strength: 0, vx: 0, vy: 0, sx: 0, sy: 0,
+    touch: false, touching: false, releaseAt: 0
+  };
+
+  // 记录光标位置，并把移动的距离折算成能量、速度
+  function trackPointer(event) {
+    const now = performance.now();
+    if (pointer.seen) {
+      const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y, elapsed = Math.max(8, now - pointer.lastTime) / 1000;
+      pointer.energy = Math.min(1, pointer.energy + Math.hypot(dx, dy) / 110);
+      pointer.vx = lerp(pointer.vx, dx / elapsed, 0.3);
+      pointer.vy = lerp(pointer.vy, dy / elapsed, 0.3);
+    }
+    pointer.x = event.clientX; pointer.y = event.clientY; pointer.lastTime = now; pointer.seen = true;
+  }
+  window.addEventListener('pointermove', (event) => {
+    const touch = event.pointerType === 'touch';
+    if (touch && !pointer.touching) return;
+    pointer.touch = touch;
+    trackPointer(event);
+  }, { passive: true });
+  window.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'touch') return;
+    pointer.seen = false;                           // 新的一次触摸：不与上一次的位置连成一段位移
+    pointer.touch = true; pointer.touching = true; pointer.releaseAt = 0;
+    trackPointer(event);
+    pointer.energy = Math.max(pointer.energy, TOUCH_PULSE);
+  }, { passive: true });
+  // 手指抬起，或浏览器把这次触摸接管成页面滚动（pointercancel）：扰动留一小会儿再散
+  function releaseTouch(event) {
+    if (event.pointerType !== 'touch') return;
+    pointer.touching = false;
+    pointer.releaseAt = performance.now() + TOUCH_LINGER_MS;
+  }
+  window.addEventListener('pointerup', releaseTouch, { passive: true });
+  window.addEventListener('pointercancel', releaseTouch, { passive: true });
+  root.addEventListener('pointerleave', (event) => { if (event.pointerType !== 'touch') pointer.seen = false; });   // 光标离开窗口，扰动随之散去
+
+  /**
+   * 每帧推进光标状态：移动积累的能量与速度逐渐衰减，强度平滑地趋近目标值。
+   * sx / sy 是平滑后的归一化位置（-1 ~ 1），给镜头视差和文字的"转头"用；触摸不参与，否则每按一下镜头都会晃。
+   */
+  function updatePointer(dt) {
+    if (pointer.releaseAt && performance.now() > pointer.releaseAt) { pointer.seen = false; pointer.releaseAt = 0; }
+    pointer.energy *= Math.exp(-dt * 1.6);
+    const fade = Math.exp(-dt * 5);
+    pointer.vx *= fade; pointer.vy *= fade;
+    const target = pointer.seen && !reducedMotion ? Math.min(POINTER_MAX, (pointer.touch ? 0 : POINTER_REST) + pointer.energy * POINTER_GAIN) : 0;
+    pointer.strength += (target - pointer.strength) * damp(7, dt);
+    const steering = pointer.seen && !pointer.touch;
+    const nx = steering ? (pointer.x / viewport.w) * 2 - 1 : 0, ny = steering ? (pointer.y / viewport.h) * 2 - 1 : 0;
+    pointer.sx += (nx - pointer.sx) * damp(3, dt);
+    pointer.sy += (ny - pointer.sy) * damp(3, dt);
+  }
+
+  /* ==================================================================
+   *  1b. 文字的立体感
+   *  字标是挤出厚度的立体字，标题是带侧边的字块。每个字都是一个独立的弹簧：
+   *  光标的扰动场经过时被掀起、推开、打旋，离开后弹回原位。
+   *  纯 DOM 实现，不依赖 WebGL：没有 WebGL 的设备上，文字的这一套照样工作。
+   * ================================================================== */
+  const GLYPH_STIFFNESS = 120;        // 弹簧刚度
+  const GLYPH_DAMPING = 13;           // 弹簧阻尼：略欠阻尼，回位时带一点过冲
+  const GLYPH_DRAG = 0.028;           // 光标速度拖动字块的程度（秒）：像笔刷带着颜料走
+  const GLYPH_PERSPECTIVE = 700;      // 平面字块各自的透视距离（像素）
+  const EXTRUDE_EM = 0.13;            // 字标挤出的厚度，相对字号
+  const EXTRUDE_LAYERS = coarsePointer ? 7 : 11;  // 用几层切片堆出厚度
+  const ENTRY_FAILSAFE_MS = 3500;     // 帧循环迟迟没跑起来（脚本后半段出错、标签页在后台）时，字标直接显示
+  const ENTRY_STAGGER = 0.07;         // 字标入场时相邻两个字的间隔（秒）
+  const PUNCTUATION = /[，。、；：！？）》」』”’,.!?;:]/;
+  const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;   // 中日韩文字与全角符号：逐字成块，字与字之间允许换行
+
+  textFx = (function () {
+    const idle = { measure: function () {}, update: function () {} };
+    const wordmark = document.querySelector('.hero h1');
+    // 头部脚本按"减少动态效果"的偏好决定是否打上 fx；没打就保持普通文字
+    if (!root.classList.contains('fx') || !wordmark) return idle;
+    root.setAttribute('data-fx', 'on');             // 告诉头部脚本：文字已被接管，不必回退到旧的入场动画
+
+    const groups = [], panels = [];
+    let entryClock = -1, lastPose = '';
+
+    /**
+     * 一组字块：同一个元素里拆出来的字。
+     * @param index   所在章节的序号，只有滚动到附近的章节才参与计算
+     * @param gain    受扰动的幅度
+     * @param resting 光标停住时是否仍保留一圈缓慢起伏。大字保留；小字只在光标移动时响应，停下来就完全归位 —— 要读的字必须是稳的、清楚的
+     */
+    function makeGroup(index, gain, resting) {
+      const group = { index: index, gain: gain, resting: resting, glyphs: [], awake: false };
+      groups.push(group);
+      return group;
+    }
+
+    // p / v / t：六个自由度（平移 x y z，旋转 x y z）的当前值、速度、目标值
+    function makeGlyph(el, group, solid) {
+      const glyph = {
+        el: el, solid: solid, cx: 0, cy: 0, size: 16, seed: (group.glyphs.length * 0.618034 + groups.length * 0.271) % 1,
+        p: [0, 0, 0, 0, 0, 0], v: [0, 0, 0, 0, 0, 0], t: [0, 0, 0, 0, 0, 0], awake: false, delay: -1
+      };
+      group.glyphs.push(glyph);
+      return glyph;
+    }
+
+    /**
+     * 把一个元素里的文字拆成可以独立变换的字块。
+     * 连续的英文、数字包进一个不换行的容器，单词不会被拆到两行；中文逐字成块；
+     * 标点并进前一个字，避免落到行首。拆开的字块对读屏隐藏，另放一份完整文字供读屏朗读。
+     */
+    function splitText(container, group) {
+      const label = document.createElement('span');
+      label.className = 'sr';
+      label.textContent = container.textContent;
+      (function walk(node) {
+        Array.prototype.slice.call(node.childNodes).forEach((child) => {
+          if (child.nodeType === 1) { walk(child); return; }
+          if (child.nodeType !== 3 || !child.nodeValue.trim()) return;
+          const holder = document.createElement('span');
+          holder.setAttribute('aria-hidden', 'true');
+          let word = null, current = null;
+          Array.from(child.nodeValue).forEach((char) => {
+            if (/\s/.test(char)) { holder.appendChild(document.createTextNode(' ')); word = null; current = null; return; }
+            if (current && PUNCTUATION.test(char)) { current.textContent = `${current.textContent}${char}`; return; }
+            let parent = holder;
+            if (CJK.test(char)) word = null;
+            else {
+              if (!word) { word = document.createElement('span'); word.className = 'gw'; holder.appendChild(word); }
+              parent = word;
+            }
+            current = document.createElement('span');
+            current.className = 'g';
+            current.textContent = char;
+            parent.appendChild(current);
+            makeGlyph(current, group, false);
+          });
+          node.replaceChild(holder, child);
+        });
+      })(container);
+      container.insertBefore(label, container.firstChild);
+    }
+
+    /**
+     * 字标：每个字母由"投影 + 若干层切片 + 正面"叠成，切片沿 Z 轴向后排开，
+     * 在透视下就是一块有厚度的立体字。切片越靠后越暗，侧壁才有明暗过渡。
+     */
+    function buildWordmark(group) {
+      Array.prototype.slice.call(wordmark.querySelectorAll('span')).forEach((span, index) => {
+        const char = span.textContent;
+        const addCopy = (className, depthEm, color) => {
+          const copy = document.createElement('i');
+          copy.setAttribute('aria-hidden', 'true');
+          copy.textContent = char;
+          if (className) copy.className = className;
+          if (color) copy.style.color = color;
+          copy.style.transform = `translateZ(${(-depthEm).toFixed(4)}em)`;
+          span.appendChild(copy);
+        };
+        span.textContent = '';
+        span.classList.add('g');
+        addCopy('gs', EXTRUDE_EM + 0.3, '');
+        for (let layer = EXTRUDE_LAYERS; layer >= 1; layer--) {
+          const depth = layer / EXTRUDE_LAYERS;
+          addCopy('', depth * EXTRUDE_EM, `rgb(0, ${Math.round(lerp(40, 20, depth))}, ${Math.round(lerp(200, 112, depth))})`);
+        }
+        const face = document.createElement('b');
+        face.textContent = char;
+        span.appendChild(face);
+        makeGlyph(span, group, true).delay = 0.12 + index * ENTRY_STAGGER;
+      });
+    }
+
+    const GAIN_WORDMARK = 1, GAIN_TAGLINE = 0.8, GAIN_TITLE = 0.7, GAIN_BODY = 0.45;   // 字越小，被扰动的幅度越收敛，保证读得清
+    const heroStage = wordmark.parentNode;      // 字标和副标题共用的那块"舞台"
+    buildWordmark(makeGroup(0, GAIN_WORDMARK, true));
+    // 参与扰动的是标题和说明文字；链接、按钮保持不动 —— 正要点它的时候不能让它跑掉
+    const SPLIT_RULES = [
+      { selector: '.hero .line', gain: GAIN_TAGLINE, resting: true },
+      { selector: '.panel h2, .outro h2', gain: GAIN_TITLE, resting: true },
+      { selector: '.hero .kick, .panel .k, .hero .wrap > p, .panel .d, .outro .wrap > p', gain: GAIN_BODY, resting: false }
+    ];
+    sections.forEach((section, index) => {
+      SPLIT_RULES.forEach((rule) => {
+        Array.prototype.slice.call(section.querySelectorAll(rule.selector)).forEach((el) => splitText(el, makeGroup(index, rule.gain, rule.resting)));
+      });
+      const panel = section.querySelector('.panel');
+      // 展签朝向画面中央：左侧的向右转，右侧的向左转
+      if (panel) panels.push({ el: panel, index: index, base: section.classList.contains('ch--l') ? 5 : (section.classList.contains('ch--r') ? -5 : 0), tilt: '', nod: '' });
+    });
+
+    // 兜底：update 一直没被调用过，就不等入场动画了，字标直接显示
+    setTimeout(() => {
+      if (entryClock >= 0) return;
+      groups[0].glyphs.forEach((glyph) => {
+        glyph.delay = -1; glyph.awake = false;
+        for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; }
+        glyph.el.style.transform = '';
+        glyph.el.classList.add('on');
+      });
+    }, ENTRY_FAILSAFE_MS);
+
+    // 字块在文档里的中心位置。用 offset 链累加：它只反映排版位置，不受变换影响，量的时候不必先把字归位
+    function measureGlyphs() {
+      groups.forEach((group) => {
+        const size = group.glyphs.length ? parseFloat(getComputedStyle(group.glyphs[0].el).fontSize) || 16 : 16;
+        group.glyphs.forEach((glyph) => {
+          let x = glyph.el.offsetWidth / 2, y = glyph.el.offsetHeight / 2;
+          for (let node = glyph.el; node; node = node.offsetParent) { x += node.offsetLeft; y += node.offsetTop; }
+          glyph.cx = x; glyph.cy = y; glyph.size = size;
+        });
+      });
+    }
+
+    function writeGlyph(glyph) {
+      const p = glyph.p;
+      // 字标的字母处在 h1 的三维空间里，共用 h1 的透视；其余字块各带各的透视
+      glyph.el.style.transform = `${glyph.solid ? '' : `perspective(${GLYPH_PERSPECTIVE}px) `}translate3d(${p[0].toFixed(2)}px, ${p[1].toFixed(2)}px, ${p[2].toFixed(2)}px) rotateX(${p[3].toFixed(2)}deg) rotateY(${p[4].toFixed(2)}deg) rotateZ(${p[5].toFixed(2)}deg)`;
+    }
+
+    /**
+     * 推进一个字块。扰动场的形状是一个鼓起的穹顶：
+     *   抬升  —— 越靠近光标抬得越高（朝向观众）
+     *   倾斜  —— 沿穹顶的坡面向外倒，中心和边缘是平的，半径中段最陡
+     *   推开  —— 沿径向向外，像被透镜放大
+     *   旋涡  —— 沿切向错开，并绕自身打旋
+     *   拖拽  —— 顺着光标的移动方向被带走一点
+     * @return 该字块是否仍在运动
+     */
+    function stepGlyph(glyph, strength, radius, px, py, time, dt) {
+      const dx = glyph.cx - px, dy = glyph.cy - py, distance = Math.hypot(dx, dy);
+      const reach = strength > 0.002 && distance < radius;
+      if (!reach && !glyph.awake) return false;
+      const t = glyph.t;
+      t[0] = t[1] = t[2] = t[3] = t[4] = t[5] = 0;
+      if (reach) {
+        const ratio = distance / radius, field = smooth(1 - ratio) * strength;
+        const ux = distance > 0.5 ? dx / distance : 0, uy = distance > 0.5 ? dy / distance : 0;
+        const wobble = Math.sin(time * 2.3 + glyph.seed * 6.2832), size = glyph.size;
+        const lift = 26 + size * 0.3, push = 8 + size * 0.07, whirl = 6 + size * 0.06;
+        const slope = Math.sin(ratio * Math.PI) * strength * (glyph.solid ? 24 : 32);
+        t[0] = ux * field * push - uy * field * field * whirl + pointer.vx * field * GLYPH_DRAG;
+        t[1] = uy * field * push + ux * field * field * whirl + pointer.vy * field * GLYPH_DRAG;
+        t[2] = field * lift * (1 + wobble * 0.18);
+        t[3] = -uy * slope;
+        t[4] = ux * slope;
+        t[5] = field * ((glyph.seed - 0.5) * 2 * (glyph.solid ? 12 : 22) + 8 + wobble * 3);
+      }
+      let motion = 0;
+      for (let i = 0; i < 6; i++) {
+        glyph.v[i] += ((t[i] - glyph.p[i]) * GLYPH_STIFFNESS - glyph.v[i] * GLYPH_DAMPING) * dt;
+        glyph.p[i] += glyph.v[i] * dt;
+        motion += Math.abs(glyph.p[i]) + Math.abs(glyph.v[i]) * 0.05;
+      }
+      if (!reach && motion < 0.06) {
+        // 已经回到原位：清掉内联变换，之后不再参与每帧计算
+        for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; }
+        glyph.el.style.transform = '';
+        glyph.awake = false;
+        return false;
+      }
+      glyph.awake = true;
+      writeGlyph(glyph);
+      return true;
+    }
+
+    // 字标入场：每个字母先躺在后方（几乎是侧面朝前的一条线），到点后放开，由弹簧立起来
+    function stepEntry(glyph, dt) {
+      if (glyph.delay < 0) return false;
+      if (entryClock >= glyph.delay) {
+        glyph.delay = -1;
+        glyph.awake = true;
+        glyph.el.classList.add('on');
+        if (debugShot) { for (let i = 0; i < 6; i++) { glyph.p[i] = 0; glyph.v[i] = 0; } }   // 截图自检：直接是终态
+        return false;
+      }
+      if (!glyph.awake) {
+        glyph.p[1] = glyph.size * 0.45; glyph.p[2] = -glyph.size * 1.1; glyph.p[3] = -82;
+        glyph.awake = true;
+        writeGlyph(glyph);
+      }
+      return true;
+    }
+
+    /**
+     * 每帧调用。
+     * @param progress      真实滚动进度（不带阻尼）：文字跟着页面原生滚动，姿态也要跟得一样紧
+     * @param fieldStrength 光标扰动场的强度；探索模式下传 0
+     */
+    function update(dt, time, progress, fieldStrength) {
+      const radius = POINTER_FIELD_RATIO * viewport.h;
+      const movingStrength = Math.max(0, fieldStrength - POINTER_REST) * 1.4;     // 扣掉"停住时"的那部分，只剩移动带来的强度
+      const px = pointer.x + (window.scrollX || 0), py = pointer.y + (window.scrollY || root.scrollTop || 0);
+
+      /* 首屏"舞台"（字标 + 副标题）的姿态：微微侧身，随时间轻晃、跟着光标转头；页面滚走时向后仰倒、退远。
+         字标在舞台上另有自己的角度（见样式），侧壁因此露得更多 */
+      const leave = clamp(progress, 0, 1);
+      if (leave < 0.99) {
+        const turn = (viewport.narrow ? 4 : 8) + Math.sin(time * 0.5) * 1.6 + pointer.sx * 5;
+        const nod = (viewport.narrow ? 5 : 3) + Math.cos(time * 0.4) - pointer.sy * 3 + leave * 40;
+        const pose = `perspective(${viewport.narrow ? 800 : 1200}px) translateZ(${(-leave * 220).toFixed(1)}px) rotateX(${nod.toFixed(2)}deg) rotateY(${turn.toFixed(2)}deg)`;
+        if (pose !== lastPose) { lastPose = pose; heroStage.style.transform = pose; }
+      }
+
+      // 字体到位（或等待超时）后才开始入场，避免先用后备字体立起来再换字形
+      if (entryClock < 0 && (debugShot || root.classList.contains('ready'))) entryClock = debugShot ? 99 : 0;
+      else if (entryClock >= 0) entryClock += dt;
+
+      groups.forEach((group) => {
+        const near = Math.abs(progress - group.index) < 0.75;
+        if (!near && !group.awake) return;
+        const strength = near ? (group.resting ? fieldStrength : movingStrength) * group.gain : 0;
+        let awake = false;
+        group.glyphs.forEach((glyph) => {
+          if (stepEntry(glyph, dt) || stepGlyph(glyph, strength, radius, px, py, time, dt)) awake = true;
+        });
+        group.awake = awake;
+      });
+
+      /* 展签：朝画面中央侧着身子，并随光标轻微转动（窄屏不转，保证可读） */
+      if (!viewport.narrow) {
+        panels.forEach((panel) => {
+          if (Math.abs(progress - panel.index) > 0.6) return;
+          const tilt = `${(panel.base + pointer.sx * 3).toFixed(1)}deg`, nod = `${(3 - pointer.sy * 2.5).toFixed(1)}deg`;
+          if (tilt !== panel.tilt) { panel.tilt = tilt; panel.el.style.setProperty('--ry', tilt); }
+          if (nod !== panel.nod) { panel.nod = nod; panel.el.style.setProperty('--rx', nod); }
+        });
+      }
+    }
+
+    return { measure: measureGlyphs, update: update };
+  })();
+  textFx.measure();
+  // 字体换上来之后字宽会变，重新量一次
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure);
+
+  /* ==================================================================
    *  渲染器（失败则退化为普通长页）
    * ================================================================== */
   const canvas = byId('gl');
@@ -92,7 +439,15 @@
     console.error('WebGL init failed, falling back to plain page', error);
     document.body.classList.add('nogl');
     window.addEventListener('resize', measure);
-    (function plainLoop() { updateStoryDom(scrollProgress()); requestAnimationFrame(plainLoop); })();
+    let plainLast = performance.now(), plainTime = 0;
+    (function plainLoop(now) {
+      const stamp = now || plainLast, dt = Math.min(0.05, (stamp - plainLast) / 1000), plainProgress = scrollProgress();
+      plainLast = stamp; plainTime += dt;
+      updateStoryDom(plainProgress);
+      updatePointer(dt);
+      textFx.update(dt, plainTime, plainProgress, pointer.strength);
+      requestAnimationFrame(plainLoop);
+    })();
     return;
   }
 
@@ -134,6 +489,7 @@
   /* ---------------- 常量 ---------------- */
   const PAPER = 0xF2F2EE, INK = 0x101012, BLUE = 0x0028C8, RED = 0xF03A0A, WHITE = 0xFBFBF8;
   const PLANET_RADIUS = 30;
+  const POINTER_FIELD_MAX = PLANET_RADIUS * 0.55;   // 光标扰动范围的世界尺寸上限
   const SEA_LEVEL = -0.25;            // 噪声低于该值即为海
   const PLATEAU_HEIGHT = 0.45;        // 地标脚下台地的高度
   const LANDMARK_SCALE = 1.35;
@@ -149,7 +505,6 @@
   const PICK_ANGLE = 0.058;           // 纸页拾取半径（角距离）
   const REVEAL_SECONDS = 2.8;         // 开场"一笔一笔画出来"的时长
   const STICK_RANGE = 64;             // 虚拟摇杆满偏的像素距离
-  const ATMOSPHERE_RADIUS = PLANET_RADIUS + 12;   // 地标、树、云所在的高度范围，光标扰动只在这个范围内生效
   const CLOUD_HIDE_DISTANCE = 9;      // 云离镜头小于该距离时完全缩没
   const CLOUD_FADE_RANGE = 9;         // 之后在这段距离内恢复到正常大小
 
@@ -246,7 +601,10 @@
     uRipple: { value: [new THREE.Vector4(0, 9999, 0, 0), new THREE.Vector4(0, 9999, 0, 0)] },  // xyz 位置，w 强度：0 = 纸飞机尾流，1 = 光标
     uRippleRadius: { value: new THREE.Vector2(5, 6) },
     uReveal: { value: 0 },
-    uSunView: { value: new V3(0, 1, 0) }
+    uSunView: { value: new V3(0, 1, 0) },
+    uTime: { value: 0 },
+    uTwist: { value: 0 },                                // 光标处旋涡转过的角度（弧度）
+    uTwistAxis: { value: new V3(0, 0, -1) }              // 旋涡的轴：从镜头指向光标落点的视线方向
   };
 
   const DAB_VERTEX_PARS = `
@@ -254,6 +612,9 @@
     uniform vec2 uRippleRadius;
     uniform float uReveal;
     uniform vec3 uSunView;
+    uniform float uTime;
+    uniform float uTwist;
+    uniform vec3 uTwistAxis;
     varying vec2 vDabUv;
     varying float vDabSeed;
     varying float vDabLight;
@@ -269,18 +630,44 @@
       vDabSeed = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
       // 光线在"横跨笔毛"方向上的分量，片元里用它算厚涂的受光面
       vDabLight = dot(normalize((modelViewMatrix * vec4(instanceMatrix[1].xyz, 0.0)).xyz), uSunView);
-      float wake = uRipple[0].w * (1.0 - smoothstep(0.0, uRippleRadius.x, distance(dabCenter.xyz, uRipple[0].xyz)));
-      wake = max(wake, uRipple[1].w * (1.0 - smoothstep(0.0, uRippleRadius.y, distance(dabCenter.xyz, uRipple[1].xyz))));
+      // 两处扰动各自按距离衰减：纸飞机的尾流，和光标周围的那一圈
+      float wakePlane = uRipple[0].w * (1.0 - smoothstep(0.0, uRippleRadius.x, distance(dabCenter.xyz, uRipple[0].xyz)));
+      float wakePointer = uRipple[1].w * (1.0 - smoothstep(0.0, uRippleRadius.y, distance(dabCenter.xyz, uRipple[1].xyz)));
+      float wake = max(wakePlane, wakePointer);
       // 开场：自上而下、带随机地一笔笔出现
       float order = clamp(0.5 - dabCenter.y / 70.0, 0.0, 1.0) * 0.6 + vDabSeed * 0.4;
       float appear = smoothstep(0.0, 0.2, uReveal * 1.2 - order);
-      // 被尾流/光标扫过：笔触掀起、打旋、略微变大
-      float swirl = wake * 1.3 * (vDabSeed - 0.5) * 2.0;
+      // 打旋：每笔有自己固定的偏转方向，再叠一层随时间的缓慢摆动 —— 光标停住时这一圈仍然是"活"的
+      float swirl = wake * (3.2 * (vDabSeed - 0.5) + 0.5 * sin(uTime * 1.9 + vDabSeed * 6.2832));
       float cs = cos(swirl), sn = sin(swirl);
       transformed.xy = mat2(cs, sn, -sn, cs) * transformed.xy;
-      transformed.xy *= appear * (1.0 + wake * 0.25);
-      transformed.z += wake * (0.3 + vDabSeed * 0.9);
+      transformed.xy *= appear * (1.0 + min(wake, 1.3) * 0.35);
+      // 掀起的高度跟着扰动范围走：远景里范围大，掀得也高，屏幕上看到的幅度才一致
+      float lift = max(wakePlane * uRippleRadius.x * 1.4, min(wakePointer, 1.2) * uRippleRadius.y) * 0.11;
+      transformed.z += lift * (0.35 + vDabSeed * 0.9) * (1.0 + 0.3 * sin(uTime * 2.6 + vDabSeed * 12.0));
     #endif
+  `;
+  // 替换 three 的投影步骤，在世界空间里对整笔的位置再做一次"时空扭曲"：
+  //   旋涡 —— 绕视线方向转过一个角度，越靠近光标转得越多
+  //   透镜 —— 垂直于视线的方向上向外推开，像隔着一块放大镜
+  // 两者都只动垂直于视线的分量，沿视线的深度不变，所以不会穿进星球里
+  const DAB_LENS = 0.18;              // 透镜在中心处的放大量
+  const DAB_VERTEX_PROJECT = `
+    vec4 mvPosition = vec4(transformed, 1.0);
+    #ifdef USE_INSTANCING
+      mvPosition = instanceMatrix * mvPosition;
+      vec4 dabWorld = modelMatrix * mvPosition;
+      float dabWarp = min(wakePointer, 1.0);
+      vec3 dabArm = dabWorld.xyz - uRipple[1].xyz;
+      float dabAlong = dot(uTwistAxis, dabArm);
+      vec3 dabAcross = dabArm - uTwistAxis * dabAlong;
+      float dabTwist = dabWarp * dabWarp * uTwist;
+      dabAcross = (dabAcross * cos(dabTwist) + cross(uTwistAxis, dabAcross) * sin(dabTwist)) * (1.0 + dabWarp * ${DAB_LENS.toFixed(2)});
+      mvPosition = viewMatrix * vec4(uRipple[1].xyz + dabAcross + uTwistAxis * dabAlong, 1.0);
+    #else
+      mvPosition = modelViewMatrix * mvPosition;
+    #endif
+    gl_Position = projectionMatrix * mvPosition;
   `;
   const DAB_FRAGMENT_PARS = `
     uniform float uRelief;
@@ -339,11 +726,15 @@
       shader.uniforms.uRippleRadius = dabUniforms.uRippleRadius;
       shader.uniforms.uReveal = dabUniforms.uReveal;
       shader.uniforms.uSunView = dabUniforms.uSunView;
+      shader.uniforms.uTime = dabUniforms.uTime;
+      shader.uniforms.uTwist = dabUniforms.uTwist;
+      shader.uniforms.uTwistAxis = dabUniforms.uTwistAxis;
       shader.uniforms.uRelief = { value: relief };
       shader.uniforms.uStreak = { value: streak };
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${DAB_VERTEX_PARS}`)
-        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${DAB_VERTEX_MAIN}`);
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\n${DAB_VERTEX_MAIN}`)
+        .replace('#include <project_vertex>', DAB_VERTEX_PROJECT);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${DAB_FRAGMENT_PARS}`)
         .replace('#include <color_fragment>', `#include <color_fragment>\n${DAB_FRAGMENT_MAIN}`)
@@ -1066,16 +1457,6 @@
   });
   ['pointerup', 'pointercancel'].forEach((name) => canvas.addEventListener(name, () => { stick.active = false; stick.el.classList.remove('on'); }));
 
-  // 光标：叙事模式下带一点镜头视差，并且会"拨动"扫过的笔触
-  const pointer = { nx: 0, ny: 0, sx: 0, sy: 0, energy: 0, seen: false, lastX: 0, lastY: 0 };
-  window.addEventListener('pointermove', (event) => {
-    if (pointer.seen) pointer.energy = Math.min(1, pointer.energy + Math.hypot(event.clientX - pointer.lastX, event.clientY - pointer.lastY) / 150);
-    // 画布按最大视口高度铺满，可能比可见区域高，所以按画布自身尺寸归一化
-    pointer.nx = (event.clientX / bufferW) * 2 - 1;
-    pointer.ny = (event.clientY / bufferH) * 2 - 1;
-    pointer.lastX = event.clientX; pointer.lastY = event.clientY; pointer.seen = true;
-  }, { passive: true });
-
   /* ==================================================================
    *  5. 每帧
    * ================================================================== */
@@ -1267,6 +1648,8 @@
     const target = scrollProgress();
     if (snapFrames > 0 || reducedMotion) { progress = target; snapFrames--; } else progress += (target - progress) * damp(5.5, dt);
     updateStoryDom(progress);
+    updatePointer(dt);
+    textFx.update(dt, time, target, exploring ? 0 : pointer.strength);
     const index = Math.min(CHAPTERS.length - 2, Math.floor(progress)), local = clamp(progress - index, 0, 1);
     const eased = smooth(clamp((local - 0.08) / 0.84, 0, 1));    // 两头留一小段停顿，到站时画面是稳的
     const from = CHAPTERS[index], to = CHAPTERS[index + 1];
@@ -1319,8 +1702,6 @@
     /* ---- 星球朝向与镜头 ---- */
     world.quaternion.slerpQuaternions(qNarrative, qFollow, blend);
     mixPose(poseNarrative, gamePose, blend, pose);
-    pointer.sx += (pointer.nx - pointer.sx) * damp(3, dt);
-    pointer.sy += (pointer.ny - pointer.sy) * damp(3, dt);
     const parallax = reducedMotion ? 0 : 1 - blend;
     camOffset.subVectors(pose.pos, pose.look);
     camOffset.applyAxisAngle(UP, (Math.sin(time * 0.3) * 0.045 - pointer.sx * 0.07) * parallax);
@@ -1338,27 +1719,33 @@
     tmp.copy(planeP).multiplyScalar(PLANET_RADIUS + 0.5).applyQuaternion(world.quaternion);
     ripple[0].set(tmp.x, tmp.y, tmp.z, reducedMotion ? 0 : 0.45 + Math.min(0.45, planeSpeed / 24));
     radii.x = 3.0 + planeScale * 1.2;
-    pointer.energy *= Math.exp(-dt * 2.2);
     let hovering = false, pointerStrength = 0;
     const focusIndex = Math.round(progress), focusLandmark = !exploring && Math.abs(progress - focusIndex) < 0.3 ? CHAPTERS[focusIndex].lm : null;
-    if (pointer.seen && !exploring && !reducedMotion) {
-      raycaster.setFromCamera(pointerNdc.set(pointer.nx, -pointer.ny), camera);
+    if (pointer.strength > 0.01 && !exploring) {
+      // 画布按最大视口高度铺满，可能比可见区域高，所以按画布自身尺寸归一化
+      raycaster.setFromCamera(pointerNdc.set((pointer.x / bufferW) * 2 - 1, 1 - (pointer.y / bufferH) * 2), camera);
+      const origin = raycaster.ray.origin, direction = raycaster.ray.direction;
       const hits = focusLandmark && !coarsePointer ? raycaster.intersectObject(focusLandmark.group, true) : [];
-      let distance = -1;
+      let distance = 0;
       if (hits.length) {
         // 光标压在当前地标上：扰动中心就是命中点，地标动画同时加速
         hovering = true; hit.copy(hits[0].point); distance = hits[0].distance;
       } else {
-        // 否则与星球求交；光标在地平线以上打不到球面时，取射线离球心最近的那一点（只要还在"大气层"内）
-        const origin = raycaster.ray.origin, direction = raycaster.ray.direction, shell = PLANET_RADIUS + 0.6;
-        const half = origin.dot(direction), closestSq = origin.lengthSq() - half * half;
-        if (closestSq < shell * shell) distance = -half - Math.sqrt(shell * shell - closestSq);
-        else if (closestSq < ATMOSPHERE_RADIUS * ATMOSPHERE_RADIUS) distance = -half;
-        if (distance > 0) hit.copy(direction).multiplyScalar(distance).add(origin);
+        // 否则与星球求交；打不到球面时取射线离球心最近的那一点 ——
+        // 光标划出星球边缘时扰动中心连续地滑出去，星球上的扰动是渐渐退掉的，不会跳变
+        const shell = PLANET_RADIUS + 0.6, half = origin.dot(direction), closestSq = origin.lengthSq() - half * half;
+        distance = closestSq < shell * shell ? -half - Math.sqrt(shell * shell - closestSq) : -half;
+        hit.copy(direction).multiplyScalar(distance).add(origin);
       }
-      if (distance > 0) { pointerStrength = pointer.energy * 0.95; radii.y = clamp(distance * 0.085, 4, 11); }
+      pointerStrength = pointer.strength;
+      // 扰动范围按"屏幕上固定大小"换算成世界尺寸：远景里星球很小，换算出的范围就大，看到的始终是同样大的一圈
+      // 封顶在半个星球多一点：远景里再大就是整颗星球一起乱，反而看不出"一圈"了
+      radii.y = clamp(distance * 2 * Math.tan((camera.fov * DEG) / 2) * POINTER_FIELD_RATIO, 3, POINTER_FIELD_MAX);
+      dabUniforms.uTwistAxis.value.copy(direction);
     }
     if (debugShot.slice(-1) === 'r') { hit.set(0, PLANET_RADIUS, 3); pointerStrength = 1; radii.y = 9; }   // 调试：强制在星球顶部制造一处扰动
+    dabUniforms.uTime.value = time;
+    dabUniforms.uTwist.value = 0.7 + Math.sin(time * 0.9) * 0.2;
     ripple[1].set(hit.x, hit.y, hit.z, pointerStrength);
 
     /* ---- 开场：一笔一笔画出来 ---- */
@@ -1400,6 +1787,7 @@
     const still = document.createElement('style');
     still.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}';
     document.head.appendChild(still);
+    if (debugShot.slice(-1) === 't') { pointer.x = viewport.w * 0.2; pointer.y = viewport.h * 0.5; pointer.seen = true; }   // 调试：光标停在左侧文字上
     const chapterProgress = parseFloat(debugShot);
     if (!isNaN(chapterProgress)) {
       // 只保留目标章节，文档只有一屏高，等价于"滚动到该章节"
